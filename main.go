@@ -25,21 +25,18 @@ func main() {
 		appLogger.Error.Fatalf("Inisialisasi aplikasi gagal: %v", err)
 	}
 
-	// 3. Menghubungkan koneksi pool PostgreSQL
+	// 3. Menghubungkan dan memverifikasi koneksi pool PostgreSQL secara fail-fast
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	dbPool, err := database.NewPostgresPool(ctx, cfg.GetDSN())
+	dbPool, err := database.ConnectPostgres(ctx, cfg.GetDSN())
+	cancel()
 	if err != nil {
-		appLogger.Error.Printf("Peringatan: Gagal membuat pool database: %v", err)
-	} else {
-		defer dbPool.Close()
-		if err := dbPool.Ping(ctx); err != nil {
-			appLogger.Error.Printf("Peringatan: Database belum dapat dihubungi: %v", err)
-		} else {
-			appLogger.Info.Println("Koneksi ke PostgreSQL berhasil terhubung.")
-		}
+		appLogger.Error.Fatalf(
+			"Inisialisasi database PostgreSQL gagal (host=%s port=%s db=%s sslmode=%s): %v",
+			cfg.DBHost, cfg.DBPort, cfg.DBName, cfg.DBSSLMode, err,
+		)
 	}
+	defer dbPool.Close()
+	appLogger.Info.Println("Koneksi ke PostgreSQL berhasil terhubung.")
 
 	// 4. Inisialisasi repositories
 	userRepo := repository.NewUserRepository(dbPool)
