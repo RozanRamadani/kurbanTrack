@@ -27,8 +27,22 @@ jobs:
       - name: Verify dependencies
         run: go mod verify
 
-      - name: Run unit and integration tests
-        run: go test -v ./...
+      - name: Check Go formatting
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "The following Go files are not formatted with gofmt:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Run static analysis (go vet)
+        run: go vet ./...
+
+      - name: Run unit and integration tests with race detector
+        env:
+          CGO_ENABLED: "1"
+        run: go test -race -v -count=1 ./...
 
       - name: Build all packages
         run: go build -v ./...
