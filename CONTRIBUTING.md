@@ -35,7 +35,7 @@ Dokumen ini menjadi panduan praktis bagi seluruh anggota tim KurbanTrack (termas
 
 ### C. Kepatuhan Arsitektur Clean Architecture (Modul 4)
 Setiap kontribusi wajib menjaga batas dependensi dan struktur package Modul 4 yang ditetapkan di [AGENTS.md](./AGENTS.md):
-- **Package wajib**: `app/model`, `app/repository`, `app/service`, `config`, `database`, `helper`, `middleware`, `route`, dan `migrations`.
+- **Struktur direktori utama**: package Go `app/model`, `app/repository`, `app/service`, `config`, `database`, `helper`, `middleware`, dan `route`, serta direktori migrasi database `migrations`.
 - **Dilarang keras**: Membuat package, folder, file, atau struct bernama `controller`, `handler`, `domain`, `usecase`, atau `delivery`.
 - Jangan mengimpor `fiber` di `app/repository`, jangan mengeksekusi query SQL di `app/service`, dan jangan menaruh business logic di `route/` atau `main.go`.
 
@@ -153,7 +153,12 @@ Sebelum membuka atau menandai PR siap direview, pastikan seluruh poin berikut te
     ```
     lalu pastikan workflow **Go CI** di GitHub Actions (`ubuntu-latest` dengan `CGO_ENABLED=1`) lolos menjalankan `go test -race -v -count=1 ./...`.
 - [ ] **Kompilasi lolos**: `go build ./...` berhasil tanpa error.
-- [ ] **Kebersihan diff**: `git diff --check` bebas dari trailing whitespace atau conflict marker.
+- [ ] **Kebersihan diff**: Pastikan tidak ada *trailing whitespace* atau *conflict marker* baik pada perubahan yang sudah di-commit maupun yang belum di-commit:
+  ```bash
+  git diff origin/main...HEAD --check
+  git diff --check
+  ```
+  Perintah pertama memeriksa seluruh perubahan pada branch terhadap `main`, sedangkan perintah kedua memeriksa perubahan lokal yang belum di-commit.
 - [ ] **Keamanan terjaga**: Tidak ada file `.env`, `JWT_SECRET`, kredensial DB, SQL concatenation, registrasi publik sebagai `admin`, atau kebocoran NIK lengkap ke role non-admin.
 - [ ] **Kejujuran laporan**: Jangan mengklaim test lolos apabila belum benar-benar dijalankan. Jika ada test yang dilewati (misalnya live DB test tanpa `TEST_DATABASE_URL`), nyatakan alasannya dengan jelas di deskripsi PR.
 
