@@ -18,6 +18,9 @@ var (
 	// ErrUnauthorized dikembalikan saat kredensial email atau password tidak cocok.
 	ErrUnauthorized = errors.New("email atau password salah")
 
+	// ErrForbidden dikembalikan saat role atau wilayah pengguna tidak diizinkan mengakses operasi.
+	ErrForbidden = errors.New("akses ditolak")
+
 	// ErrQuotaExceeded dikembalikan saat alokasi kupon melebihi kuota paket daging hewan yang tersedia.
 	ErrQuotaExceeded = errors.New("kuota paket daging untuk hewan ini sudah habis")
 

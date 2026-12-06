@@ -1,10 +1,10 @@
 package service
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
-	"fmt"
 	"strings"
-	"time"
 
 	"kurbantrack-backend/app/model"
 	"kurbantrack-backend/app/repository"
@@ -13,7 +13,6 @@ import (
 	"github.com/gofiber/fiber/v2"
 )
 
-// DistributionService mendefinisikan interface untuk endpoint fitur distribusi.
 type DistributionService interface {
 	Create(c *fiber.Ctx) error
 	FindAll(c *fiber.Ctx) error
@@ -28,8 +27,12 @@ type distributionService struct {
 	logRepo    repository.DistributionLogRepository
 }
 
-// NewDistributionService menginisialisasi DistributionService dengan dependency injection
-// DistributionRepository, AnimalRepository, dan DistributionLogRepository.
+type authContext struct {
+	userID   int
+	role     string
+	regionRT string
+}
+
 func NewDistributionService(
 	repo repository.DistributionRepository,
 	animalRepo repository.AnimalRepository,
@@ -42,356 +45,349 @@ func NewDistributionService(
 	}
 }
 
-type authScope struct {
-	ActorID  int
-	Role     string
-	RegionRT string
-	IsAdmin  bool
+func MaskNIK(nik string) string {
+	trimmed := strings.TrimSpace(nik)
+	if trimmed == "" {
+		return ""
+	}
+	runes := []rune(trimmed)
+	n := len(runes)
+	if n <= 4 {
+		return strings.Repeat("*", n)
+	}
+	if n <= 10 {
+		return strings.Repeat("*", n-2) + string(runes[n-2:])
+	}
+	return string(runes[:6]) + strings.Repeat("*", n-10) + string(runes[n-4:])
 }
 
-func extractAuthScope(c *fiber.Ctx) (authScope, error) {
-	var scope authScope
-
-	val := c.Locals("user_id")
-	switch v := val.(type) {
-	case int:
-		scope.ActorID = v
-	case int64:
-		scope.ActorID = int(v)
-	case float64:
-		scope.ActorID = int(v)
+func toDistributionResponse(dist *model.Distribution) model.DistributionResponse {
+	return model.DistributionResponse{
+		ID:            dist.ID,
+		CouponCode:    dist.CouponCode,
+		AnimalID:      dist.AnimalID,
+		CoordinatorID: dist.CoordinatorID,
+		RecipientNIK:  MaskNIK(dist.RecipientNIK),
+		RecipientName: dist.RecipientName,
+		RecipientRT:   dist.RecipientRT,
+		Status:        dist.Status,
+		RedeemedAt:    dist.RedeemedAt,
+		CreatedAt:     dist.CreatedAt,
 	}
-	if scope.ActorID <= 0 {
-		return scope, c.Status(fiber.StatusUnauthorized).JSON(
-			helper.ErrorResponse("Identitas pengguna pada token tidak valid", nil),
-		)
+}
+
+func toDistributionResponses(dists []model.Distribution) []model.DistributionResponse {
+	res := make([]model.DistributionResponse, 0, len(dists))
+	for i := range dists {
+		res = append(res, toDistributionResponse(&dists[i]))
+	}
+	return res
+}
+
+func authContextFromFiber(c *fiber.Ctx) (authContext, error) {
+	userID, ok := c.Locals("user_id").(int)
+	if !ok || ValidateActorID(userID) != nil {
+		return authContext{}, ErrUnauthorized
 	}
 
-	roleVal, ok := c.Locals("role").(string)
-	if !ok || !model.IsValidRole(roleVal) {
-		return scope, c.Status(fiber.StatusUnauthorized).JSON(
-			helper.ErrorResponse("Role pengguna pada token tidak valid", nil),
-		)
+	role, ok := c.Locals("role").(string)
+	if !ok || !model.IsValidRole(role) {
+		return authContext{}, ErrUnauthorized
 	}
-	scope.Role = roleVal
-	scope.IsAdmin = roleVal == model.RoleAdmin
 
-	if !scope.IsAdmin {
-		var rt string
-		switch r := c.Locals("region_rt").(type) {
-		case string:
-			rt = strings.TrimSpace(r)
-		case *string:
-			if r != nil {
-				rt = strings.TrimSpace(*r)
-			}
+	var regionRT string
+	switch v := c.Locals("region_rt").(type) {
+	case *string:
+		if v != nil {
+			regionRT = strings.TrimSpace(*v)
 		}
+	case string:
+		regionRT = strings.TrimSpace(v)
+	}
 
-		if rt == "" {
-			return scope, c.Status(fiber.StatusForbidden).JSON(
-				helper.ErrorResponse("Akses ditolak: region_rt wajib ada pada token untuk role non-admin", nil),
-			)
+	return authContext{
+		userID:   userID,
+		role:     role,
+		regionRT: regionRT,
+	}, nil
+}
+
+func requireRole(auth authContext, allowed ...string) error {
+	for _, role := range allowed {
+		if auth.role == role {
+			return nil
 		}
-		scope.RegionRT = rt
 	}
-
-	return scope, nil
+	return ErrForbidden
 }
 
-func (s *distributionService) ensureRegionAccess(c *fiber.Ctx, scope authScope, targetRT string) error {
-	if scope.IsAdmin {
-		return nil
+func requireRegion(auth authContext) (string, error) {
+	if auth.regionRT == "" {
+		return "", ErrForbidden
 	}
-	if strings.TrimSpace(targetRT) != scope.RegionRT {
-		return c.Status(fiber.StatusForbidden).JSON(
-			helper.ErrorResponse("Akses ditolak: data berada di luar wilayah RT Anda", nil),
-		)
-	}
-	return nil
+	return auth.regionRT, nil
 }
 
-func mapDistributionServiceError(err error) (int, helper.Response) {
+func generateCouponCode() (string, error) {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return "KBN-" + strings.ToUpper(hex.EncodeToString(b)), nil
+}
+
+func handleDistributionError(c *fiber.Ctx, err error, notFoundMsg string) error {
 	var valErr *ValidationError
 	if errors.As(err, &valErr) {
-		return fiber.StatusBadRequest, helper.ErrorResponse(valErr.Message, fiber.Map{
-			"field": valErr.Field,
-		})
+		return c.Status(fiber.StatusBadRequest).JSON(
+			helper.ErrorResponse(valErr.Message, fiber.Map{
+				"field":  valErr.Field,
+				"detail": valErr.Message,
+			}),
+		)
 	}
 
 	switch {
-	case errors.Is(err, repository.ErrNotFound):
-		return fiber.StatusNotFound, helper.ErrorResponse("Data tidak ditemukan", nil)
-	case errors.Is(err, repository.ErrConflict):
-		return fiber.StatusConflict, helper.ErrorResponse("Data duplikat / konflik dengan data yang sudah ada", nil)
-	case errors.Is(err, repository.ErrQuotaExceeded):
-		return fiber.StatusConflict, helper.ErrorResponse("Kuota paket daging hewan sudah habis", nil)
-	case errors.Is(err, repository.ErrInvalidStatusTransition):
-		return fiber.StatusConflict, helper.ErrorResponse("Transisi status kupon tidak valid", nil)
-	case errors.Is(err, repository.ErrForeignKeyViolation), errors.Is(err, repository.ErrConstraintViolation):
-		return fiber.StatusBadRequest, helper.ErrorResponse("Data referensi atau batasan integritas tidak valid", nil)
+	case errors.Is(err, ErrUnauthorized):
+		return c.Status(fiber.StatusUnauthorized).JSON(
+			helper.ErrorResponse("Identitas pengguna belum terautentikasi", nil),
+		)
+	case errors.Is(err, ErrForbidden), errors.Is(err, repository.ErrForbiddenRegion):
+		return c.Status(fiber.StatusForbidden).JSON(
+			helper.ErrorResponse("Akses ditolak: role atau wilayah Anda tidak diizinkan untuk aksi ini", nil),
+		)
+	case errors.Is(err, ErrNotFound), errors.Is(err, repository.ErrNotFound):
+		return c.Status(fiber.StatusNotFound).JSON(
+			helper.ErrorResponse(notFoundMsg, nil),
+		)
+	case errors.Is(err, ErrQuotaExceeded), errors.Is(err, repository.ErrQuotaExceeded):
+		return c.Status(fiber.StatusConflict).JSON(
+			helper.ErrorResponse(ErrQuotaExceeded.Error(), nil),
+		)
+	case errors.Is(err, ErrInvalidCouponStatus), errors.Is(err, repository.ErrInvalidStatusTransition):
+		return c.Status(fiber.StatusConflict).JSON(
+			helper.ErrorResponse(ErrInvalidCouponStatus.Error(), nil),
+		)
+	case errors.Is(err, ErrConflict), errors.Is(err, repository.ErrConflict):
+		return c.Status(fiber.StatusConflict).JSON(
+			helper.ErrorResponse("NIK penerima atau kode kupon sudah terdaftar", nil),
+		)
+	case errors.Is(err, ErrForeignKeyViolation), errors.Is(err, repository.ErrForeignKeyViolation):
+		return c.Status(fiber.StatusConflict).JSON(
+			helper.ErrorResponse("Referensi data hewan atau koordinator tidak valid", nil),
+		)
+	case errors.Is(err, repository.ErrAnimalNotSlaughtered):
+		return c.Status(fiber.StatusBadRequest).JSON(
+			helper.ErrorResponse("Alokasi kupon hanya dapat dilakukan untuk hewan berstatus 'slaughtered'", nil),
+		)
+	case errors.Is(err, repository.ErrConcurrentConflict):
+		return c.Status(fiber.StatusConflict).JSON(
+			helper.ErrorResponse("Konflik transaksi konkuren, silakan coba lagi", nil),
+		)
+	case errors.Is(err, repository.ErrConstraintViolation):
+		return c.Status(fiber.StatusBadRequest).JSON(
+			helper.ErrorResponse("Data distribusi tidak memenuhi aturan integritas database", nil),
+		)
 	default:
-		return fiber.StatusInternalServerError, helper.ErrorResponse("Terjadi kesalahan internal pada server", nil)
+		return c.Status(fiber.StatusInternalServerError).JSON(
+			helper.ErrorResponse("Terjadi kesalahan internal pada server", nil),
+		)
 	}
 }
 
-// Create menangani endpoint POST /api/v1/distributions.
 func (s *distributionService) Create(c *fiber.Ctx) error {
-	scope, err := extractAuthScope(c)
+	auth, err := authContextFromFiber(c)
 	if err != nil {
-		return err
+		return handleDistributionError(c, err, "")
+	}
+	if err := requireRole(auth, model.RoleKoordinatorWilayah); err != nil {
+		return handleDistributionError(c, err, "")
+	}
+	regionRT, err := requireRegion(auth)
+	if err != nil {
+		return handleDistributionError(c, err, "")
 	}
 
 	var req model.DistributionCreateRequest
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(
-			helper.ErrorResponse("Format JSON request tidak valid", nil),
+			helper.ErrorResponse("Format request body tidak valid", err.Error()),
 		)
 	}
 
-	// Pastikan actor/coordinator berasal dari JWT claims, bukan request body
-	req.CoordinatorID = scope.ActorID
+	// CoordinatorID selalu berasal dari JWT claims agar tidak dapat dimanipulasi via request body.
+	req.CoordinatorID = auth.userID
 
 	if err := ValidateDistributionCreate(&req); err != nil {
-		status, resp := mapDistributionServiceError(err)
-		return c.Status(status).JSON(resp)
+		return handleDistributionError(c, err, "")
+	}
+	if strings.TrimSpace(req.RecipientRT) != regionRT {
+		return handleDistributionError(c, ErrForbidden, "")
 	}
 
-	if err := s.ensureRegionAccess(c, scope, req.RecipientRT); err != nil {
-		return err
-	}
-
-	animal, err := s.animalRepo.FindByID(c.Context(), req.AnimalID)
+	ctx := c.Context()
+	animal, err := s.animalRepo.FindByID(ctx, req.AnimalID)
 	if err != nil {
-		status, resp := mapDistributionServiceError(err)
-		return c.Status(status).JSON(resp)
+		return handleDistributionError(c, err, "Data hewan qurban tidak ditemukan")
 	}
 
 	if err := ValidateAnimalForDistribution(animal); err != nil {
-		status, resp := mapDistributionServiceError(err)
-		return c.Status(status).JSON(resp)
+		if animal != nil && animal.Status == model.AnimalStatusSlaughtered && animal.EstimatedPackages-animal.AllocatedPackages <= 0 {
+			return handleDistributionError(c, ErrQuotaExceeded, "")
+		}
+		return handleDistributionError(c, err, "")
 	}
 
-	couponCode := fmt.Sprintf("CPN-%d-%d", req.AnimalID, time.Now().UTC().UnixNano())
+	couponCode, err := generateCouponCode()
+	if err != nil {
+		return handleDistributionError(c, err, "")
+	}
+
 	dist := &model.Distribution{
 		CouponCode:    couponCode,
 		AnimalID:      req.AnimalID,
-		CoordinatorID: scope.ActorID,
+		CoordinatorID: auth.userID,
 		RecipientNIK:  strings.TrimSpace(req.RecipientNIK),
 		RecipientName: strings.TrimSpace(req.RecipientName),
-		RecipientRT:   strings.TrimSpace(req.RecipientRT),
+		RecipientRT:   regionRT,
 		Status:        model.DistributionStatusAllocated,
 	}
 
-	note := fmt.Sprintf("Alokasi kupon %s untuk %s (RT %s)", dist.CouponCode, dist.RecipientName, dist.RecipientRT)
-	if err := s.repo.AllocateCouponTx(c.Context(), dist, scope.ActorID, note); err != nil {
-		status, resp := mapDistributionServiceError(err)
-		return c.Status(status).JSON(resp)
+	if err := s.repo.AllocateCouponTx(ctx, dist, auth.userID, "Alokasi kupon distribusi"); err != nil {
+		return handleDistributionError(c, err, "Data hewan qurban tidak ditemukan")
 	}
 
-	return c.Status(fiber.StatusCreated).JSON(helper.Response{
-		Success: true,
-		Message: "Alokasi distribusi kupon berhasil dibuat",
-		Data: fiber.Map{
-			"distribution": sanitizeDistributionForScope(dist, scope),
-			"actor_id":     scope.ActorID,
-		},
-	})
+	return c.Status(fiber.StatusCreated).JSON(
+		helper.SuccessResponse("Alokasi kupon distribusi berhasil dibuat", toDistributionResponse(dist)),
+	)
 }
 
-// FindAll menangani endpoint GET /api/v1/distributions.
 func (s *distributionService) FindAll(c *fiber.Ctx) error {
-	scope, err := extractAuthScope(c)
+	auth, err := authContextFromFiber(c)
 	if err != nil {
-		return err
+		return handleDistributionError(c, err, "")
+	}
+	if err := requireRole(auth, model.RoleAdmin, model.RoleKoordinatorWilayah, model.RolePanitiaDistribusi); err != nil {
+		return handleDistributionError(c, err, "")
 	}
 
-	dists, err := s.repo.FindAll(c.Context())
-	if err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(
-			helper.ErrorResponse("Terjadi kesalahan internal pada server", nil),
-		)
-	}
-
-	if !scope.IsAdmin {
-		filtered := make([]model.Distribution, 0, len(dists))
-		for _, d := range dists {
-			if strings.TrimSpace(d.RecipientRT) == scope.RegionRT {
-				filtered = append(filtered, d)
-			}
+	var dists []model.Distribution
+	if auth.role == model.RoleAdmin {
+		dists, err = s.repo.FindAll(c.Context())
+	} else {
+		regionRT, regionErr := requireRegion(auth)
+		if regionErr != nil {
+			return handleDistributionError(c, regionErr, "")
 		}
-		dists = filtered
+		dists, err = s.repo.FindAllByRegionRT(c.Context(), regionRT)
+	}
+	if err != nil {
+		return handleDistributionError(c, err, "")
 	}
 
-	return c.Status(fiber.StatusOK).JSON(helper.Response{
-		Success: true,
-		Message: "Daftar distribusi berhasil diambil",
-		Data: fiber.Map{
-			"distributions": sanitizeDistributionsForScope(dists, scope),
-		},
-	})
+	return c.Status(fiber.StatusOK).JSON(
+		helper.SuccessResponse("Daftar distribusi berhasil diambil", toDistributionResponses(dists)),
+	)
 }
 
-// Redeem menangani endpoint PATCH /api/v1/distributions/:code/redeem.
 func (s *distributionService) Redeem(c *fiber.Ctx) error {
-	scope, err := extractAuthScope(c)
-	if err != nil {
-		return err
-	}
-
 	code := strings.TrimSpace(c.Params("code"))
 	if err := ValidateCouponCode(code); err != nil {
-		status, resp := mapDistributionServiceError(err)
-		return c.Status(status).JSON(resp)
+		return handleDistributionError(c, err, "")
 	}
 
-	existing, err := s.repo.FindByCouponCode(c.Context(), code)
+	auth, err := authContextFromFiber(c)
 	if err != nil {
-		status, resp := mapDistributionServiceError(err)
-		return c.Status(status).JSON(resp)
+		return handleDistributionError(c, err, "")
 	}
-
-	if err := s.ensureRegionAccess(c, scope, existing.RecipientRT); err != nil {
-		return err
+	if err := requireRole(auth, model.RolePanitiaDistribusi); err != nil {
+		return handleDistributionError(c, err, "")
 	}
-
-	dist, err := s.repo.RedeemCouponTx(c.Context(), code, scope.ActorID, "Penebusan kupon distribusi")
+	regionRT, err := requireRegion(auth)
 	if err != nil {
-		status, resp := mapDistributionServiceError(err)
-		return c.Status(status).JSON(resp)
+		return handleDistributionError(c, err, "")
 	}
 
-	return c.Status(fiber.StatusOK).JSON(helper.Response{
-		Success: true,
-		Message: "Kupon distribusi berhasil ditebus",
-		Data: fiber.Map{
-			"distribution": sanitizeDistributionForScope(dist, scope),
-			"actor_id":     scope.ActorID,
-		},
-	})
+	// Validasi status dan region dilakukan secara atomik di dalam transaksi repository.
+	updated, err := s.repo.RedeemCouponTx(c.Context(), code, auth.userID, regionRT, "Penebusan kupon distribusi")
+	if err != nil {
+		return handleDistributionError(c, err, "Data kupon distribusi tidak ditemukan")
+	}
+
+	return c.Status(fiber.StatusOK).JSON(
+		helper.SuccessResponse("Kupon distribusi berhasil ditebus", toDistributionResponse(updated)),
+	)
 }
 
-// Cancel menangani endpoint PATCH /api/v1/distributions/:code/cancel.
 func (s *distributionService) Cancel(c *fiber.Ctx) error {
-	scope, err := extractAuthScope(c)
-	if err != nil {
-		return err
-	}
-
 	code := strings.TrimSpace(c.Params("code"))
 	if err := ValidateCouponCode(code); err != nil {
-		status, resp := mapDistributionServiceError(err)
-		return c.Status(status).JSON(resp)
+		return handleDistributionError(c, err, "")
 	}
 
-	existing, err := s.repo.FindByCouponCode(c.Context(), code)
+	auth, err := authContextFromFiber(c)
 	if err != nil {
-		status, resp := mapDistributionServiceError(err)
-		return c.Status(status).JSON(resp)
+		return handleDistributionError(c, err, "")
 	}
-
-	if err := s.ensureRegionAccess(c, scope, existing.RecipientRT); err != nil {
-		return err
+	if err := requireRole(auth, model.RoleKoordinatorWilayah); err != nil {
+		return handleDistributionError(c, err, "")
 	}
-
-	dist, err := s.repo.CancelCouponTx(c.Context(), code, scope.ActorID, "Pembatalan kupon distribusi")
+	regionRT, err := requireRegion(auth)
 	if err != nil {
-		status, resp := mapDistributionServiceError(err)
-		return c.Status(status).JSON(resp)
+		return handleDistributionError(c, err, "")
 	}
 
-	return c.Status(fiber.StatusOK).JSON(helper.Response{
-		Success: true,
-		Message: "Kupon distribusi berhasil dibatalkan",
-		Data: fiber.Map{
-			"distribution": sanitizeDistributionForScope(dist, scope),
-			"actor_id":     scope.ActorID,
-		},
-	})
+	// Validasi status, region, dan pengembalian kuota dilakukan secara atomik di dalam transaksi repository.
+	updated, err := s.repo.CancelCouponTx(c.Context(), code, auth.userID, regionRT, "Pembatalan kupon distribusi")
+	if err != nil {
+		return handleDistributionError(c, err, "Data kupon distribusi tidak ditemukan")
+	}
+
+	return c.Status(fiber.StatusOK).JSON(
+		helper.SuccessResponse("Kupon distribusi berhasil dibatalkan", toDistributionResponse(updated)),
+	)
 }
 
 // GetLogs menangani endpoint GET /api/v1/distributions/:code/logs.
 func (s *distributionService) GetLogs(c *fiber.Ctx) error {
-	scope, err := extractAuthScope(c)
+	auth, err := authContextFromFiber(c)
 	if err != nil {
-		return err
+		return handleDistributionError(c, err, "")
+	}
+	if err := requireRole(auth, model.RoleAdmin, model.RoleKoordinatorWilayah, model.RolePanitiaDistribusi); err != nil {
+		return handleDistributionError(c, err, "")
 	}
 
 	code := strings.TrimSpace(c.Params("code"))
 	if err := ValidateCouponCode(code); err != nil {
-		status, resp := mapDistributionServiceError(err)
-		return c.Status(status).JSON(resp)
+		return handleDistributionError(c, err, "")
 	}
 
 	dist, err := s.repo.FindByCouponCode(c.Context(), code)
 	if err != nil {
-		status, resp := mapDistributionServiceError(err)
-		return c.Status(status).JSON(resp)
+		return handleDistributionError(c, err, "Data kupon distribusi tidak ditemukan")
 	}
 
-	if err := s.ensureRegionAccess(c, scope, dist.RecipientRT); err != nil {
-		return err
+	if auth.role != model.RoleAdmin {
+		regionRT, regionErr := requireRegion(auth)
+		if regionErr != nil {
+			return handleDistributionError(c, regionErr, "")
+		}
+		if strings.TrimSpace(dist.RecipientRT) != regionRT {
+			return handleDistributionError(c, repository.ErrForbiddenRegion, "")
+		}
 	}
 
 	logs, err := s.logRepo.FindByDistributionID(c.Context(), dist.ID)
 	if err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(
-			helper.ErrorResponse("Gagal mengambil riwayat log distribusi", nil),
-		)
+		return handleDistributionError(c, err, "")
 	}
 
-	return c.Status(fiber.StatusOK).JSON(helper.Response{
-		Success: true,
-		Message: "Riwayat log distribusi berhasil diambil",
-		Data: fiber.Map{
+	return c.Status(fiber.StatusOK).JSON(
+		helper.SuccessResponse("Riwayat log distribusi berhasil diambil", fiber.Map{
 			"coupon_code":     dist.CouponCode,
 			"distribution_id": dist.ID,
 			"logs":            logs,
-		},
-	})
-}
-
-func maskNIK(nik string) string {
-	trimmed := strings.TrimSpace(nik)
-	if trimmed == "" {
-		return trimmed
-	}
-
-	runes := []rune(trimmed)
-	n := len(runes)
-	if n <= 8 {
-		return strings.Repeat("*", n)
-	}
-
-	// Tampilkan 4 karakter awal dan 4 karakter akhir, sisanya '*'
-	masked := make([]rune, n)
-	for i := 0; i < n; i++ {
-		if i < 4 || i >= n-4 {
-			masked[i] = runes[i]
-		} else {
-			masked[i] = '*'
-		}
-	}
-	return string(masked)
-}
-
-func sanitizeDistributionForScope(dist *model.Distribution, scope authScope) *model.Distribution {
-	if dist == nil {
-		return nil
-	}
-	copied := *dist
-	if !scope.IsAdmin {
-		copied.RecipientNIK = maskNIK(copied.RecipientNIK)
-	}
-	return &copied
-}
-
-func sanitizeDistributionsForScope(dists []model.Distribution, scope authScope) []model.Distribution {
-	result := make([]model.Distribution, 0, len(dists))
-	for _, d := range dists {
-		if !scope.IsAdmin {
-			d.RecipientNIK = maskNIK(d.RecipientNIK)
-		}
-		result = append(result, d)
-	}
-	return result
+		}),
+	)
 }
