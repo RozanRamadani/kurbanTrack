@@ -121,14 +121,41 @@ func (s *distributionService) Create(c *fiber.Ctx) error {
 		return handleDistributionError(c, err, "")
 	}
 
-	return c.Status(fiber.StatusNotImplemented).JSON(helper.Response{
-		Success: false,
-		Message: "Endpoint scaffold: Alokasi distribusi kupon belum diimplementasikan secara penuh",
-		Data: fiber.Map{
-			"endpoint": "POST /api/v1/distributions",
-			"status":   "scaffold_only",
-		},
-	})
+	ctx := c.Context()
+	animal, err := s.animalRepo.FindByID(ctx, req.AnimalID)
+	if err != nil {
+		return handleDistributionError(c, err, "Data hewan qurban tidak ditemukan")
+	}
+
+	if err := ValidateAnimalForDistribution(animal); err != nil {
+		if animal != nil && animal.Status == model.AnimalStatusSlaughtered && animal.EstimatedPackages-animal.AllocatedPackages <= 0 {
+			return handleDistributionError(c, ErrQuotaExceeded, "")
+		}
+		return handleDistributionError(c, err, "")
+	}
+
+	couponCode, err := generateCouponCode()
+	if err != nil {
+		return handleDistributionError(c, err, "")
+	}
+
+	dist := &model.Distribution{
+		CouponCode:    couponCode,
+		AnimalID:      req.AnimalID,
+		CoordinatorID: actorID,
+		RecipientNIK:  strings.TrimSpace(req.RecipientNIK),
+		RecipientName: strings.TrimSpace(req.RecipientName),
+		RecipientRT:   strings.TrimSpace(req.RecipientRT),
+		Status:        model.DistributionStatusAllocated,
+	}
+
+	if err := s.repo.AllocateCouponTx(ctx, dist, actorID, "Alokasi kupon distribusi"); err != nil {
+		return handleDistributionError(c, err, "Data hewan qurban tidak ditemukan")
+	}
+
+	return c.Status(fiber.StatusCreated).JSON(
+		helper.SuccessResponse("Alokasi kupon distribusi berhasil dibuat", dist),
+	)
 }
 
 // FindAll menangani endpoint GET /api/v1/distributions.
