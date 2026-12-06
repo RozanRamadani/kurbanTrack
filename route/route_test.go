@@ -268,6 +268,39 @@ func (m *mockDistributionRepoForHTTP) CancelCouponTx(ctx context.Context, coupon
 // Verifikasi kepatuhan interface saat compile-time
 var _ repository.DistributionRepository = (*mockDistributionRepoForHTTP)(nil)
 
+type mockDistributionLogRepoForHTTP struct {
+	logs   []model.DistributionLog
+	nextID int
+}
+
+func newMockDistributionLogRepoForHTTP() *mockDistributionLogRepoForHTTP {
+	return &mockDistributionLogRepoForHTTP{
+		logs:   make([]model.DistributionLog, 0),
+		nextID: 1,
+	}
+}
+
+func (m *mockDistributionLogRepoForHTTP) Create(ctx context.Context, log *model.DistributionLog) error {
+	log.ID = m.nextID
+	m.nextID++
+	log.CreatedAt = time.Now()
+	m.logs = append(m.logs, *log)
+	return nil
+}
+
+func (m *mockDistributionLogRepoForHTTP) FindByDistributionID(ctx context.Context, distributionID int) ([]model.DistributionLog, error) {
+	result := make([]model.DistributionLog, 0)
+	for _, entry := range m.logs {
+		if entry.DistributionID == distributionID {
+			result = append(result, entry)
+		}
+	}
+	return result, nil
+}
+
+// Verifikasi kepatuhan interface saat compile-time
+var _ repository.DistributionLogRepository = (*mockDistributionLogRepoForHTTP)(nil)
+
 // ----------------------------------------------------------------------------
 // SETUP HELPER & TOKEN GENERATOR
 // ----------------------------------------------------------------------------
@@ -283,10 +316,11 @@ func setupTestAppWithDist() (*fiber.App, *mockAnimalRepoForHTTP, *mockDistributi
 	userRepo := newMockUserRepoForHTTP()
 	repo := newMockAnimalRepoForHTTP()
 	distRepo := newMockDistributionRepoForHTTP()
+	logRepo := newMockDistributionLogRepoForHTTP()
 
 	authService := service.NewAuthService(userRepo)
 	animalService := service.NewAnimalService(repo)
-	distributionService := service.NewDistributionService(distRepo)
+	distributionService := service.NewDistributionService(distRepo, repo, logRepo)
 	healthService := service.NewHealthService(nil)
 
 	app := config.NewApp(healthService, authService, animalService, distributionService)

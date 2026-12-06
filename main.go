@@ -42,12 +42,13 @@ func main() {
 	userRepo := repository.NewUserRepository(dbPool)
 	animalRepo := repository.NewAnimalRepository(dbPool)
 	distributionRepo := repository.NewDistributionRepository(dbPool)
+	distributionLogRepo := repository.NewDistributionLogRepository(dbPool)
 
 	// 5. Inisialisasi services
 	healthService := service.NewHealthService(dbPool)
 	authService := service.NewAuthService(userRepo)
 	animalService := service.NewAnimalService(animalRepo)
-	distributionService := service.NewDistributionService(distributionRepo)
+	distributionService := service.NewDistributionService(distributionRepo, animalRepo, distributionLogRepo)
 
 	// 6. Inisialisasi aplikasi Fiber dengan dependency services
 	app := config.NewApp(healthService, authService, animalService, distributionService)
