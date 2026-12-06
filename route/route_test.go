@@ -948,7 +948,6 @@ func TestHTTP_Distribution_GetLogs_Success(t *testing.T) {
 	app, _, distRepo, logRepo := setupTestAppWithAudit()
 	region := "RT01"
 	token := generateTestTokenWithRegion(t, model.RolePanitiaDistribusi, &region)
-
 	distRepo.distributions[1] = &model.Distribution{
 		ID:            1,
 		CouponCode:    "KBN-0123456789ABCDEF",
@@ -968,21 +967,17 @@ func TestHTTP_Distribution_GetLogs_Success(t *testing.T) {
 		CreatedAt:      time.Now(),
 	})
 	logRepo.nextID = 2
-
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/distributions/KBN-0123456789ABCDEF/logs", nil)
 	req.Header.Set("Authorization", "Bearer "+token)
-
 	resp, err := app.Test(req, -1)
 	if err != nil {
 		t.Fatalf("Gagal request audit log: %v", err)
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
 		t.Fatalf("Ekspektasi status 200 OK, didapat %d: %s", resp.StatusCode, body)
 	}
-
 	var result struct {
 		Success bool `json:"success"`
 		Data    struct {
@@ -1004,12 +999,10 @@ func TestHTTP_Distribution_GetLogs_Success(t *testing.T) {
 		t.Fatalf("Riwayat audit log tidak sesuai: %+v", result.Data.Logs)
 	}
 }
-
 func TestHTTP_Distribution_GetLogs_ForbiddenOutsideRegion(t *testing.T) {
 	app, _, distRepo, _ := setupTestAppWithAudit()
 	userRegion := "RT02"
 	token := generateTestTokenWithRegion(t, model.RoleKoordinatorWilayah, &userRegion)
-
 	distRepo.distributions[1] = &model.Distribution{
 		ID:            1,
 		CouponCode:    "KBN-0123456789ABCDEF",
@@ -1021,41 +1014,33 @@ func TestHTTP_Distribution_GetLogs_ForbiddenOutsideRegion(t *testing.T) {
 		Status:        model.DistributionStatusAllocated,
 		CreatedAt:     time.Now(),
 	}
-
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/distributions/KBN-0123456789ABCDEF/logs", nil)
 	req.Header.Set("Authorization", "Bearer "+token)
-
 	resp, err := app.Test(req, -1)
 	if err != nil {
 		t.Fatalf("Gagal request audit log lintas wilayah: %v", err)
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode != http.StatusForbidden {
 		t.Errorf("Ekspektasi status 403 Forbidden untuk wilayah berbeda, didapat %d", resp.StatusCode)
 	}
 }
-
 func TestHTTP_Distribution_GetLogs_RequiresAuthentication(t *testing.T) {
 	app, _, _, _ := setupTestAppWithAudit()
-
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/distributions/KBN-0123456789ABCDEF/logs", nil)
 	resp, err := app.Test(req, -1)
 	if err != nil {
 		t.Fatalf("Gagal request tanpa autentikasi: %v", err)
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Errorf("Ekspektasi status 401 Unauthorized, didapat %d", resp.StatusCode)
 	}
 }
-
 func TestHTTP_Distribution_FindAll_IsolatesRegionAndMasksNIK(t *testing.T) {
 	app, _, distRepo := setupTestAppWithDist()
 	region := "RT01"
 	token := generateTestTokenWithRegion(t, model.RolePanitiaDistribusi, &region)
-
 	distRepo.distributions[1] = &model.Distribution{
 		ID: 1, CouponCode: "KBN-0000000000000001", RecipientNIK: "3578123456789012",
 		RecipientName: "Penerima RT01", RecipientRT: "RT01", Status: model.DistributionStatusAllocated,
@@ -1064,7 +1049,6 @@ func TestHTTP_Distribution_FindAll_IsolatesRegionAndMasksNIK(t *testing.T) {
 		ID: 2, CouponCode: "KBN-0000000000000002", RecipientNIK: "3578123456789013",
 		RecipientName: "Penerima RT02", RecipientRT: "RT02", Status: model.DistributionStatusAllocated,
 	}
-
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/distributions", nil)
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := app.Test(req, -1)
@@ -1072,11 +1056,9 @@ func TestHTTP_Distribution_FindAll_IsolatesRegionAndMasksNIK(t *testing.T) {
 		t.Fatalf("Gagal request daftar distribusi: %v", err)
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("Ekspektasi 200 OK, didapat %d", resp.StatusCode)
 	}
-
 	var envelope helper.Response
 	if err := json.NewDecoder(resp.Body).Decode(&envelope); err != nil {
 		t.Fatalf("Gagal decode daftar distribusi: %v", err)
@@ -1099,12 +1081,10 @@ func TestHTTP_Distribution_FindAll_IsolatesRegionAndMasksNIK(t *testing.T) {
 		t.Errorf("NIK harus disamarkan, didapat %q", distributions[0].RecipientNIK)
 	}
 }
-
 func TestHTTP_Distribution_Create_SuccessUsesAuthenticatedCoordinator(t *testing.T) {
 	app, animalRepo, distRepo := setupTestAppWithDist()
 	region := "RT01"
 	token := generateTestTokenWithRegion(t, model.RoleKoordinatorWilayah, &region)
-
 	animalRepo.animals[1] = &model.Animal{
 		ID: 1, Code: "SP-READY", Species: model.SpeciesSapi, SohibulName: "Shohibul Uji",
 		WeightKg: 350, EstimatedPackages: 10, AllocatedPackages: 0, Status: model.AnimalStatusSlaughtered,
@@ -1120,7 +1100,6 @@ func TestHTTP_Distribution_Create_SuccessUsesAuthenticatedCoordinator(t *testing
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/distributions", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
-
 	resp, err := app.Test(req, -1)
 	if err != nil {
 		t.Fatalf("Gagal request alokasi distribusi: %v", err)
@@ -1130,7 +1109,6 @@ func TestHTTP_Distribution_Create_SuccessUsesAuthenticatedCoordinator(t *testing
 		responseBody, _ := io.ReadAll(resp.Body)
 		t.Fatalf("Ekspektasi 201 Created, didapat %d: %s", resp.StatusCode, responseBody)
 	}
-
 	var envelope helper.Response
 	if err := json.NewDecoder(resp.Body).Decode(&envelope); err != nil {
 		t.Fatalf("Gagal decode response alokasi: %v", err)
@@ -1159,7 +1137,6 @@ func TestHTTP_Distribution_Create_SuccessUsesAuthenticatedCoordinator(t *testing
 		t.Errorf("Ekspektasi satu alokasi tersimpan di mock repository, didapat %d", len(distRepo.distributions))
 	}
 }
-
 func TestHTTP_Distribution_Redeem_Success(t *testing.T) {
 	app, _, distRepo := setupTestAppWithDist()
 	region := "RT01"
@@ -1168,7 +1145,6 @@ func TestHTTP_Distribution_Redeem_Success(t *testing.T) {
 		ID: 1, CouponCode: "KBN-0000000000000001", RecipientNIK: "3578123456789012",
 		RecipientName: "Penerima Uji", RecipientRT: region, Status: model.DistributionStatusAllocated,
 	}
-
 	req := httptest.NewRequest(http.MethodPatch, "/api/v1/distributions/KBN-0000000000000001/redeem", nil)
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := app.Test(req, -1)
@@ -1176,7 +1152,6 @@ func TestHTTP_Distribution_Redeem_Success(t *testing.T) {
 		t.Fatalf("Gagal request redeem: %v", err)
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("Ekspektasi 200 OK saat redeem, didapat %d", resp.StatusCode)
 	}
@@ -1184,7 +1159,6 @@ func TestHTTP_Distribution_Redeem_Success(t *testing.T) {
 		t.Errorf("Status kupon harus redeemed, didapat %q", distRepo.distributions[1].Status)
 	}
 }
-
 func TestHTTP_Distribution_Cancel_Success(t *testing.T) {
 	app, _, distRepo := setupTestAppWithDist()
 	region := "RT01"
@@ -1193,7 +1167,6 @@ func TestHTTP_Distribution_Cancel_Success(t *testing.T) {
 		ID: 1, CouponCode: "KBN-0000000000000001", RecipientNIK: "3578123456789012",
 		RecipientName: "Penerima Uji", RecipientRT: region, Status: model.DistributionStatusAllocated,
 	}
-
 	req := httptest.NewRequest(http.MethodPatch, "/api/v1/distributions/KBN-0000000000000001/cancel", nil)
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := app.Test(req, -1)
@@ -1201,7 +1174,6 @@ func TestHTTP_Distribution_Cancel_Success(t *testing.T) {
 		t.Fatalf("Gagal request cancel: %v", err)
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("Ekspektasi 200 OK saat cancel, didapat %d", resp.StatusCode)
 	}
