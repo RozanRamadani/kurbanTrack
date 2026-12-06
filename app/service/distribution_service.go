@@ -175,6 +175,14 @@ func handleDistributionError(c *fiber.Ctx, err error, notFoundMsg string) error 
 		return c.Status(fiber.StatusConflict).JSON(
 			helper.ErrorResponse("Referensi data hewan atau koordinator tidak valid", nil),
 		)
+	case errors.Is(err, repository.ErrAnimalNotSlaughtered):
+		return c.Status(fiber.StatusBadRequest).JSON(
+			helper.ErrorResponse("Alokasi kupon hanya dapat dilakukan untuk hewan berstatus 'slaughtered'", nil),
+		)
+	case errors.Is(err, repository.ErrConcurrentConflict):
+		return c.Status(fiber.StatusConflict).JSON(
+			helper.ErrorResponse("Konflik transaksi konkuren, silakan coba lagi", nil),
+		)
 	case errors.Is(err, repository.ErrConstraintViolation):
 		return c.Status(fiber.StatusBadRequest).JSON(
 			helper.ErrorResponse("Data distribusi tidak memenuhi aturan integritas database", nil),

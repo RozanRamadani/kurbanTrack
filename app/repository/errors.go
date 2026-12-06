@@ -23,4 +23,10 @@ var (
 
 	// ErrForbiddenRegion dikembalikan ketika akses atau mutasi distribusi berada di luar wilayah pengguna.
 	ErrForbiddenRegion = errors.New("distribution is outside user region")
+
+	// ErrAnimalNotSlaughtered dikembalikan ketika hewan qurban belum berstatus slaughtered.
+	ErrAnimalNotSlaughtered = errors.New("hewan qurban belum berstatus slaughtered")
+
+	// ErrConcurrentConflict dikembalikan ketika terjadi konflik transaksi konkuren.
+	ErrConcurrentConflict = errors.New("konflik transaksi konkuren, silakan coba lagi")
 )
