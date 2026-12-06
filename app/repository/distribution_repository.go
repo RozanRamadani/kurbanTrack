@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"kurbantrack-backend/app/model"
@@ -18,6 +19,7 @@ type DistributionRepository interface {
 	FindByID(ctx context.Context, id int) (*model.Distribution, error)
 	FindByCouponCode(ctx context.Context, couponCode string) (*model.Distribution, error)
 	FindAll(ctx context.Context) ([]model.Distribution, error)
+	FindAllByRegionRT(ctx context.Context, regionRT string) ([]model.Distribution, error)
 	UpdateStatus(ctx context.Context, id int, status string, redeemedAt *time.Time) error
 
 	// Atomic transactional operations
@@ -152,6 +154,47 @@ func (r *distributionRepository) FindAll(ctx context.Context) ([]model.Distribut
 	`
 
 	rows, err := r.db.Query(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	dists := make([]model.Distribution, 0)
+	for rows.Next() {
+		var dist model.Distribution
+		if err := rows.Scan(
+			&dist.ID,
+			&dist.CouponCode,
+			&dist.AnimalID,
+			&dist.CoordinatorID,
+			&dist.RecipientNIK,
+			&dist.RecipientName,
+			&dist.RecipientRT,
+			&dist.Status,
+			&dist.RedeemedAt,
+			&dist.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		dists = append(dists, dist)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	return dists, nil
+}
+
+func (r *distributionRepository) FindAllByRegionRT(ctx context.Context, regionRT string) ([]model.Distribution, error) {
+	query := `
+		SELECT id, coupon_code, animal_id, coordinator_id, recipient_nik, recipient_name, recipient_rt, status, redeemed_at, created_at
+		FROM distributions
+		WHERE recipient_rt = $1
+		ORDER BY id ASC
+	`
+
+	rows, err := r.db.Query(ctx, query, strings.TrimSpace(regionRT))
 	if err != nil {
 		return nil, err
 	}

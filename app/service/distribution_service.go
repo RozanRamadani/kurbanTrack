@@ -26,6 +26,12 @@ type distributionService struct {
 	logRepo    repository.DistributionLogRepository
 }
 
+type authContext struct {
+	userID   int
+	role     string
+	regionRT string
+}
+
 func NewDistributionService(
 	repo repository.DistributionRepository,
 	animalRepo repository.AnimalRepository,
@@ -77,12 +83,48 @@ func toDistributionResponses(dists []model.Distribution) []model.DistributionRes
 	return res
 }
 
-func actorIDFromContext(c *fiber.Ctx) (int, error) {
-	actorID, ok := c.Locals("user_id").(int)
-	if !ok || ValidateActorID(actorID) != nil {
-		return 0, ErrUnauthorized
+func authContextFromFiber(c *fiber.Ctx) (authContext, error) {
+	userID, ok := c.Locals("user_id").(int)
+	if !ok || ValidateActorID(userID) != nil {
+		return authContext{}, ErrUnauthorized
 	}
-	return actorID, nil
+
+	role, ok := c.Locals("role").(string)
+	if !ok || !model.IsValidRole(role) {
+		return authContext{}, ErrUnauthorized
+	}
+
+	var regionRT string
+	switch v := c.Locals("region_rt").(type) {
+	case *string:
+		if v != nil {
+			regionRT = strings.TrimSpace(*v)
+		}
+	case string:
+		regionRT = strings.TrimSpace(v)
+	}
+
+	return authContext{
+		userID:   userID,
+		role:     role,
+		regionRT: regionRT,
+	}, nil
+}
+
+func requireRole(auth authContext, allowed ...string) error {
+	for _, role := range allowed {
+		if auth.role == role {
+			return nil
+		}
+	}
+	return ErrForbidden
+}
+
+func requireRegion(auth authContext) (string, error) {
+	if auth.regionRT == "" {
+		return "", ErrForbidden
+	}
+	return auth.regionRT, nil
 }
 
 func generateCouponCode() (string, error) {
@@ -108,6 +150,10 @@ func handleDistributionError(c *fiber.Ctx, err error, notFoundMsg string) error 
 	case errors.Is(err, ErrUnauthorized):
 		return c.Status(fiber.StatusUnauthorized).JSON(
 			helper.ErrorResponse("Identitas pengguna belum terautentikasi", nil),
+		)
+	case errors.Is(err, ErrForbidden):
+		return c.Status(fiber.StatusForbidden).JSON(
+			helper.ErrorResponse("Akses ditolak: role atau wilayah Anda tidak diizinkan untuk aksi ini", nil),
 		)
 	case errors.Is(err, ErrNotFound), errors.Is(err, repository.ErrNotFound):
 		return c.Status(fiber.StatusNotFound).JSON(
@@ -141,6 +187,18 @@ func handleDistributionError(c *fiber.Ctx, err error, notFoundMsg string) error 
 }
 
 func (s *distributionService) Create(c *fiber.Ctx) error {
+	auth, err := authContextFromFiber(c)
+	if err != nil {
+		return handleDistributionError(c, err, "")
+	}
+	if err := requireRole(auth, model.RoleKoordinatorWilayah); err != nil {
+		return handleDistributionError(c, err, "")
+	}
+	regionRT, err := requireRegion(auth)
+	if err != nil {
+		return handleDistributionError(c, err, "")
+	}
+
 	var req model.DistributionCreateRequest
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(
@@ -148,16 +206,14 @@ func (s *distributionService) Create(c *fiber.Ctx) error {
 		)
 	}
 
-	actorID, err := actorIDFromContext(c)
-	if err != nil {
-		return handleDistributionError(c, err, "")
-	}
-
 	// CoordinatorID selalu berasal dari JWT claims agar tidak dapat dimanipulasi via request body.
-	req.CoordinatorID = actorID
+	req.CoordinatorID = auth.userID
 
 	if err := ValidateDistributionCreate(&req); err != nil {
 		return handleDistributionError(c, err, "")
+	}
+	if strings.TrimSpace(req.RecipientRT) != regionRT {
+		return handleDistributionError(c, ErrForbidden, "")
 	}
 
 	ctx := c.Context()
@@ -181,14 +237,14 @@ func (s *distributionService) Create(c *fiber.Ctx) error {
 	dist := &model.Distribution{
 		CouponCode:    couponCode,
 		AnimalID:      req.AnimalID,
-		CoordinatorID: actorID,
+		CoordinatorID: auth.userID,
 		RecipientNIK:  strings.TrimSpace(req.RecipientNIK),
 		RecipientName: strings.TrimSpace(req.RecipientName),
-		RecipientRT:   strings.TrimSpace(req.RecipientRT),
+		RecipientRT:   regionRT,
 		Status:        model.DistributionStatusAllocated,
 	}
 
-	if err := s.repo.AllocateCouponTx(ctx, dist, actorID, "Alokasi kupon distribusi"); err != nil {
+	if err := s.repo.AllocateCouponTx(ctx, dist, auth.userID, "Alokasi kupon distribusi"); err != nil {
 		return handleDistributionError(c, err, "Data hewan qurban tidak ditemukan")
 	}
 
@@ -198,7 +254,24 @@ func (s *distributionService) Create(c *fiber.Ctx) error {
 }
 
 func (s *distributionService) FindAll(c *fiber.Ctx) error {
-	dists, err := s.repo.FindAll(c.Context())
+	auth, err := authContextFromFiber(c)
+	if err != nil {
+		return handleDistributionError(c, err, "")
+	}
+	if err := requireRole(auth, model.RoleAdmin, model.RoleKoordinatorWilayah, model.RolePanitiaDistribusi); err != nil {
+		return handleDistributionError(c, err, "")
+	}
+
+	var dists []model.Distribution
+	if auth.role == model.RoleAdmin {
+		dists, err = s.repo.FindAll(c.Context())
+	} else {
+		regionRT, regionErr := requireRegion(auth)
+		if regionErr != nil {
+			return handleDistributionError(c, regionErr, "")
+		}
+		dists, err = s.repo.FindAllByRegionRT(c.Context(), regionRT)
+	}
 	if err != nil {
 		return handleDistributionError(c, err, "")
 	}
@@ -214,8 +287,14 @@ func (s *distributionService) Redeem(c *fiber.Ctx) error {
 		return handleDistributionError(c, err, "")
 	}
 
-	actorID, err := actorIDFromContext(c)
+	auth, err := authContextFromFiber(c)
 	if err != nil {
+		return handleDistributionError(c, err, "")
+	}
+	if err := requireRole(auth, model.RolePanitiaDistribusi); err != nil {
+		return handleDistributionError(c, err, "")
+	}
+	if _, err := requireRegion(auth); err != nil {
 		return handleDistributionError(c, err, "")
 	}
 
@@ -231,7 +310,7 @@ func (s *distributionService) Redeem(c *fiber.Ctx) error {
 		)
 	}
 
-	updated, err := s.repo.RedeemCouponTx(ctx, code, actorID, "Penebusan kupon distribusi")
+	updated, err := s.repo.RedeemCouponTx(ctx, code, auth.userID, "Penebusan kupon distribusi")
 	if err != nil {
 		return handleDistributionError(c, err, "Data kupon distribusi tidak ditemukan")
 	}
@@ -247,8 +326,14 @@ func (s *distributionService) Cancel(c *fiber.Ctx) error {
 		return handleDistributionError(c, err, "")
 	}
 
-	actorID, err := actorIDFromContext(c)
+	auth, err := authContextFromFiber(c)
 	if err != nil {
+		return handleDistributionError(c, err, "")
+	}
+	if err := requireRole(auth, model.RoleKoordinatorWilayah); err != nil {
+		return handleDistributionError(c, err, "")
+	}
+	if _, err := requireRegion(auth); err != nil {
 		return handleDistributionError(c, err, "")
 	}
 
@@ -264,7 +349,7 @@ func (s *distributionService) Cancel(c *fiber.Ctx) error {
 		)
 	}
 
-	updated, err := s.repo.CancelCouponTx(ctx, code, actorID, "Pembatalan kupon distribusi")
+	updated, err := s.repo.CancelCouponTx(ctx, code, auth.userID, "Pembatalan kupon distribusi")
 	if err != nil {
 		return handleDistributionError(c, err, "Data kupon distribusi tidak ditemukan")
 	}
