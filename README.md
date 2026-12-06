@@ -1,112 +1,79 @@
 # KurbanTrack Backend
 
-RESTful API backend untuk sistem manajemen hewan qurban, estimasi paket daging, dan alokasi kupon distribusi qurban. Proyek ini dibangun menggunakan bahasa pemrograman **Go** dengan web framework **Fiber** dan database **PostgreSQL**, menerapkan prinsip **Clean Architecture** sesuai standar Modul 4 Praktikum Pemrograman Backend.
+REST API untuk pengelolaan hewan qurban dan distribusi paket daging. Backend dibangun dengan Go, Fiber v2, PostgreSQL, dan pendekatan Clean Architecture sesuai struktur praktikum.
 
----
+## 1. Fitur
 
-## 1. Project Overview
-
-KurbanTrack dirancang untuk mempermudah panitia qurban dan koordinator wilayah dalam mengelola siklus hidup hewan qurban—mulai dari pendaftaran hewan, pencatatan bobot, estimasi kuota paket daging, hingga alokasi dan penebusan kupon distribusi kepada penerima yang berhak (mustahik).
-
-Pada tahap rilis saat ini:
-- **Animals CRUD**: Telah diimplementasikan penuh (*fully implemented end-to-end*) dari routing, validasi aturan bisnis, repository, hingga integrasi database PostgreSQL.
-- **Distribution API**: Masih berupa kerangka kerja bersih (*scaffold only*) yang siap dikompilasi, tanpa logika alokasi atau transaksi penuh.
-
----
+- **Autentikasi**: registrasi dan login menggunakan JWT.
+- **Animals CRUD**: pengelolaan data hewan qurban.
+- **Distribusi kupon**: alokasi, daftar distribusi, penebusan, dan pembatalan kupon.
+- **RBAC**: pembatasan endpoint berdasarkan role.
+- **Isolasi wilayah**: koordinator dan panitia hanya mengakses data sesuai `region_rt` pada JWT.
+- **Perlindungan data**: NIK penerima disamarkan pada response distribusi.
+- **Audit log**: riwayat perubahan status kupon tersimpan di `distribution_logs` dan dapat diakses melalui API.
+- **Transaksi PostgreSQL**: alokasi, redeem, cancel, pembaruan kuota, dan pencatatan audit dilakukan secara atomik pada repository.
 
 ## 2. Tech Stack
 
-- **Bahasa Pemrograman**: Go (v1.22+)
-- **HTTP Web Framework**: [Fiber v2](https://github.com/gofiber/fiber) (v2.52.16)
-- **Database**: PostgreSQL (v14+ / v18)
-- **Database Driver & Pool**: [pgx/v5](https://github.com/jackc/pgx) (`pgxpool`)
-- **Environment Loader**: [godotenv](https://github.com/joho/godotenv)
-- **Arsitektur**: Clean Architecture (Modul 4)
+| Komponen | Teknologi |
+|---|---|
+| Bahasa | Go 1.22+ |
+| HTTP framework | Fiber v2 |
+| Database | PostgreSQL 14+ (CI menggunakan PostgreSQL 16) |
+| Driver / connection pool | pgx/v5 |
+| Authentication | JWT HS256 |
+| Password hashing | bcrypt |
+| Arsitektur | Clean Architecture |
 
----
-
-## 3. Project Structure
-
-Struktur direktori mematuhi batasan arsitektur Modul 4 tanpa menggunakan package `controller`, `handler`, `domain`, `usecase`, atau `delivery`:
+## 3. Struktur Proyek
 
 ```text
 kurbanTrack/
 ├── app/
-│   ├── model/                  # Definisi struct entitas, request/response DTO, dan konstanta
-│   │   ├── animal.go
-│   │   ├── distribution.go
-│   │   ├── distribution_log.go
-│   │   └── user.go
-│   ├── repository/             # Akses database PostgreSQL, SQL terparameterisasi & row scanning
-│   │   ├── animal_repository.go
-│   │   ├── distribution_log_repository.go
-│   │   ├── distribution_repository.go
-│   │   ├── errors.go
-│   │   └── user_repository.go
-│   └── service/                # Business logic murni & parsing request HTTP Fiber
-│       ├── animal_rules.go
-│       ├── animal_service.go
-│       ├── distribution_service.go
-│       ├── errors.go
-│       └── health_service.go
-├── config/                     # Konfigurasi aplikasi Fiber, env loader, dan logger
-│   ├── app.go
-│   ├── env.go
-│   └── logger.go
-├── database/                   # Manajemen connection pool PostgreSQL (pgxpool)
-│   └── postgres.go
-├── helper/                     # Helper respon JSON terstandarisasi
-│   └── response.go
-├── logs/                       # Direktori log sistem (diabaikan Git)
-├── middleware/                 # Middleware kustom (jika diperlukan)
-├── migrations/                 # Skrip migrasi DDL PostgreSQL
-│   └── 001_init_schema.sql
-├── route/                      # Pemetaan rute URL ke method di layer service
-│   └── route.go
-├── .env.example                # Template variabel lingkungan
-├── .gitignore
-├── go.mod
-├── go.sum
-├── main.go                     # Titik masuk utama, dependency wiring & graceful shutdown
+│   ├── model/          # Entity, DTO, dan konstanta
+│   ├── repository/     # Interface dan implementasi akses PostgreSQL
+│   └── service/        # Aturan bisnis dan HTTP-facing service
+├── config/             # Konfigurasi Fiber, environment, dan logger
+├── database/           # Koneksi dan lifecycle PostgreSQL
+├── helper/             # Helper response, JWT, dan password
+├── middleware/         # Authentication dan role middleware
+├── migrations/         # SQL migration
+├── route/              # Registrasi endpoint
+├── .env.example
+├── main.go
 └── README.md
 ```
 
----
+## 4. Prasyarat
 
-## 4. Prerequisites
+- Go 1.22 atau lebih baru
+- PostgreSQL 14 atau lebih baru
+- Git
 
-Sebelum menjalankan aplikasi, pastikan perangkat Anda telah terpasang:
-1. **Go**: Versi 1.22 atau yang lebih baru.
-2. **PostgreSQL**: Versi 14+ (direkomendasikan versi 16 atau 18).
-3. **Git**: Untuk manajemen repositori kode sumber.
+## 5. Instalasi
 
----
+```bash
+git clone <URL_REPOSITORY>
+cd kurbanTrack
+go mod download
+```
 
-## 5. Installation
+Buat database PostgreSQL, misalnya:
 
-1. Clone repositori ke direktori lokal:
-   ```bash
-   git clone <URL_REPOSITORY>
-   cd kurbanTrack
-   ```
+```sql
+CREATE DATABASE kurbantrack_db;
+```
 
-2. Unduh seluruh dependensi Go:
-   ```bash
-   go mod download
-   ```
+Salin konfigurasi contoh:
 
----
-
-## 6. Environment Configuration
-
-Salin file `.env.example` menjadi `.env`:
 ```bash
 cp .env.example .env
 ```
 
-Sesuaikan konfigurasi pada `.env` dengan kredensial database PostgreSQL lokal Anda:
+Sesuaikan nilai konfigurasi lokal:
+
 ```env
-APP_PORT=3000
+APP_PORT=8080
 APP_ENV=development
 
 DB_HOST=localhost
@@ -115,173 +82,189 @@ DB_USER=postgres
 DB_PASSWORD=your_postgres_password
 DB_NAME=kurbantrack_db
 DB_SSLMODE=disable
+
+JWT_SECRET=replace_with_a_long_random_secret
 ```
 
-> [!NOTE]
-> File `.env` bersifat rahasia dan telah masuk dalam daftar `.gitignore` sehingga tidak akan terlacak oleh Git.
+Jangan commit file `.env` atau membagikan nilai `JWT_SECRET`.
 
----
+## 6. Migrasi Database
 
-## 7. Database Migration
+Jalankan migration dari root repository:
 
-Pastikan database `kurbantrack_db` telah dibuat di PostgreSQL:
-```sql
-CREATE DATABASE kurbantrack_db;
-```
-
-Jalankan file migrasi skema SQL melalui terminal menggunakan PostgreSQL CLI (`psql`):
 ```bash
 psql -h localhost -p 5432 -U postgres -d kurbantrack_db -v ON_ERROR_STOP=1 -f migrations/001_init_schema.sql
 ```
 
-Skrip migrasi ini akan membuat 4 tabel:
-- `users`: Data pengguna (admin, koordinator wilayah, panitia distribusi).
-- `animals`: Data hewan qurban, bobot, dan estimasi paket.
-- `distributions`: Kupon alokasi penerima paket daging.
-- `distribution_logs`: Jejak audit perubahan status kupon.
+Migration menyiapkan tabel utama:
 
----
+- `users`: akun, role, dan wilayah pengguna.
+- `animals`: data hewan dan kuota paket.
+- `distributions`: data penerima dan status kupon.
+- `distribution_logs`: catatan audit perubahan status distribusi.
 
-## 8. Running the Application
-
-Jalankan server backend:
-```bash
-go run main.go
-```
-
-Aplikasi akan berjalan pada port yang telah ditentukan (misal `http://localhost:3000`).
-
----
-
-## 9. Running Tests
-
-Proyek ini dilengkapi dengan unit test dan HTTP integration test menggunakan mock repository in-memory sehingga **dapat dijalankan secara mandiri tanpa memerlukan PostgreSQL aktif**:
+## 7. Menjalankan Aplikasi
 
 ```bash
-# Menjalankan seluruh pengujian unit & integration test
-go test -v ./...
-
-# Menjalankan verifikasi kompilasi
-go build ./...
-
-# Memeriksa format kode
-gofmt -d .
+go run .
 ```
 
-Jika ingin menjalankan pengujian live koneksi database secara fisik, setel variabel `TEST_DATABASE_URL`:
-```bash
-TEST_DATABASE_URL="postgres://postgres:password@localhost:5432/kurbantrack_db?sslmode=disable" go test -v ./database
+Aplikasi menggunakan `APP_PORT` (default dari konfigurasi: `8080`). Startup akan gagal jika konfigurasi JWT tidak valid atau koneksi/ping PostgreSQL gagal.
+
+## 8. Role dan Otorisasi
+
+| Role | Hak akses utama |
+|---|---|
+| `admin` | Mengelola hewan dan melihat seluruh data distribusi serta audit log |
+| `koordinator_wilayah` | Membuat dan membatalkan alokasi; melihat data dan audit log pada wilayahnya |
+| `panitia_distribusi` | Melihat distribusi dan menebus kupon pada wilayahnya |
+
+Registrasi publik (`POST /api/v1/auth/register`) selalu menetapkan role `panitia_distribusi`. Role dengan hak lebih tinggi harus diberikan melalui proses provisioning akun yang tepercaya, bukan melalui payload registrasi publik.
+
+Untuk endpoint distribusi non-admin, wilayah diambil dari claim `region_rt` pada JWT. Nilai wilayah pada request tidak dapat digunakan untuk memperluas akses pengguna.
+
+## 9. API Endpoint
+
+Base path: `/api/v1`
+
+Semua endpoint selain health check dan auth memerlukan header:
+
+```http
+Authorization: Bearer <JWT>
 ```
 
----
+### Health dan autentikasi
 
-## 10. API Endpoint Documentation
+| Method | Endpoint | Akses | Keterangan |
+|---|---|---|---|
+| GET | `/health` | Publik | Memeriksa kesiapan aplikasi dan koneksi database |
+| POST | `/api/v1/auth/register` | Publik | Registrasi akun role panitia |
+| POST | `/api/v1/auth/login` | Publik | Login dan memperoleh JWT |
 
-### Base URL: `/api/v1`
+Contoh registrasi:
 
-Format respon JSON konsisten:
+```json
+{
+  "name": "Panitia Masjid",
+  "email": "panitia@example.com",
+  "password": "password123"
+}
+```
+
+Contoh login:
+
+```json
+{
+  "email": "panitia@example.com",
+  "password": "password123"
+}
+```
+
+### Animals
+
+| Method | Endpoint | Akses |
+|---|---|---|
+| POST | `/api/v1/animals` | Admin |
+| GET | `/api/v1/animals` | Semua pengguna terautentikasi |
+| GET | `/api/v1/animals/:id` | Semua pengguna terautentikasi |
+| PUT | `/api/v1/animals/:id` | Admin |
+| DELETE | `/api/v1/animals/:id` | Admin |
+
+Ketentuan utama:
+- Spesies yang didukung: `sapi`, `kambing`, dan `domba`.
+- Bobot dan estimasi paket harus bernilai positif.
+- Kode hewan harus unik.
+- Data hewan tidak dapat dihapus jika masih memiliki alokasi aktif atau terhalang foreign key.
+
+Contoh pendaftaran hewan:
+
+```json
+{
+  "code": "SP-001",
+  "species": "sapi",
+  "sohibul_name": "Haji Ahmad",
+  "weight_kg": 350.5,
+  "estimated_packages": 100
+}
+```
+
+### Distributions
+
+| Method | Endpoint | Akses |
+|---|---|---|
+| POST | `/api/v1/distributions` | Koordinator wilayah |
+| GET | `/api/v1/distributions` | Admin, koordinator, panitia |
+| PATCH | `/api/v1/distributions/:code/redeem` | Panitia distribusi |
+| PATCH | `/api/v1/distributions/:code/cancel` | Koordinator wilayah |
+| GET | `/api/v1/distributions/:code/logs` | Admin, koordinator, panitia |
+
+Contoh payload alokasi:
+
+```json
+{
+  "animal_id": 1,
+  "recipient_nik": "3578123456789012",
+  "recipient_name": "Nama Penerima",
+  "recipient_rt": "RT01"
+}
+```
+
+`coordinator_id` ditentukan dari identitas JWT, bukan dipercaya dari request body. Alokasi hanya dapat dilakukan untuk hewan berstatus `slaughtered`, wilayah penerima harus sesuai wilayah koordinator, kuota diperiksa secara transaksional, dan NIK penerima harus unik.
+
+Aturan status kupon:
+- Kupon baru memiliki status `allocated`.
+- Redeem hanya diperbolehkan dari status `allocated`.
+- Cancel hanya diperbolehkan dari status `allocated` dan mengembalikan kuota hewan secara atomik.
+- Setiap perubahan status dicatat di `distribution_logs` dalam transaksi yang sama.
+- NIK disamarkan pada response distribusi; akses admin tetap mengikuti response contract aplikasi yang berlaku.
+
+### Format Response
+
+Response API menggunakan struktur JSON terstandar. Contoh bentuk sukses:
+
 ```json
 {
   "success": true,
   "message": "Pesan deskriptif",
-  "data": null,
+  "data": {},
   "error": null
 }
 ```
 
----
+Status HTTP mengikuti hasil operasi, misalnya `201` untuk pembuatan, `400` untuk input tidak valid, `401` untuk belum terautentikasi, `403` untuk akses yang ditolak, `404` untuk data yang tidak ditemukan, dan `409` untuk konflik aturan bisnis atau transisi status.
 
-### A. Health Check
-- **`GET /health`**
-  - Memeriksa kesiapan server dan status koneksi live PostgreSQL.
-  - **Status**: `200 OK` (sehat) / `503 Service Unavailable` (jika DB terputus).
+## 10. Pengujian dan Quality Gate
 
----
+Jalankan pemeriksaan lokal:
 
-### B. Animals CRUD (Fully Implemented)
+```bash
+go test ./...
+go vet ./...
+go build ./...
+gofmt -l .
+```
 
-#### 1. Pendaftaran Hewan Qurban Baru
-- **Method & Path**: `POST /api/v1/animals`
-- **Status Sukses**: `201 Created`
-- **Request Body**:
-  ```json
-  {
-    "code": "SP-001",
-    "species": "sapi",
-    "sohibul_name": "Haji Ahmad",
-    "weight_kg": 350.50,
-    "estimated_packages": 100
-  }
-  ```
-- **Aturan Bisnis**:
-  - `code`: Wajib diisi dan unik (`409 Conflict` jika duplikat).
-  - `species`: Hanya menerima `sapi`, `kambing`, atau `domba`.
-  - `weight_kg`: Harus `> 0`, `<= 9999.99`, dan maksimal 2 angka desimal.
-  - `estimated_packages`: Harus integer `> 0`.
-  - `status`: Otomatis diisi `registered`.
-  - `allocated_packages`: Otomatis diisi `0`.
+Repository integration tests PostgreSQL menggunakan environment variable `TEST_DATABASE_URL`. Contoh:
 
-#### 2. Mengambil Semua Hewan Qurban
-- **Method & Path**: `GET /api/v1/animals`
-- **Status Sukses**: `200 OK`
+```bash
+TEST_DATABASE_URL="postgres://postgres:postgres@localhost:5432/kurbantrack_test?sslmode=disable" go test -race -count=1 ./...
+```
 
-#### 3. Mengambil Detail Hewan Qurban
-- **Method & Path**: `GET /api/v1/animals/:id`
-- **Status Sukses**: `200 OK` (`404 Not Found` jika ID tidak ada).
+**Penting:** integration test akan mereset schema `public` dan membersihkan tabel pada database yang ditentukan. Karena itu, test suite menolak database yang namanya tidak berakhiran `_test`. Gunakan database khusus pengujian dan jangan arahkan `TEST_DATABASE_URL` ke database aplikasi atau database berisi data penting.
 
-#### 4. Memperbarui Data Hewan Qurban
-- **Method & Path**: `PUT /api/v1/animals/:id`
-- **Status Sukses**: `200 OK`
-- **Request Body**:
-  ```json
-  {
-    "code": "SP-001",
-    "species": "sapi",
-    "sohibul_name": "Haji Ahmad Dahlan",
-    "weight_kg": 355.00,
-    "estimated_packages": 105,
-    "status": "slaughtered"
-  }
-  ```
-- **Aturan Bisnis**:
-  - `id`, `created_at`, dan `allocated_packages` tidak dapat diubah dari request.
-  - `estimated_packages` tidak boleh lebih kecil dari alokasi aktif yang sudah ada.
+GitHub Actions menjalankan PostgreSQL 16 sebagai service, lalu memeriksa dependency, format Go, `go vet`, test dengan race detector, dan build.
 
-#### 5. Menghapus Data Hewan Qurban
-- **Method & Path**: `DELETE /api/v1/animals/:id`
-- **Status Sukses**: `200 OK`
-- **Aturan Bisnis**:
-  - Ditolak (`409 Conflict`) jika hewan masih memiliki alokasi kupon aktif (`status = 'allocated'`).
-  - Ditolak (`409 Conflict`) jika melanggar foreign key integrity PostgreSQL.
+Cakupan pengujian saat ini mencakup unit test service, HTTP route test dengan mock repository, serta repository integration test PostgreSQL untuk transaksi, audit log, dan skenario konkurensi. HTTP route tests menggunakan mock; bukan pengujian end-to-end yang menjalankan seluruh HTTP stack terhadap PostgreSQL.
 
----
+## 11. Catatan Keamanan
 
-### C. Distribution API (Scaffold Only)
+- Jangan commit `.env`, password, token, atau secret.
+- Gunakan `JWT_SECRET` yang kuat dan berbeda untuk tiap environment.
+- Registrasi publik tidak dapat membuat akun admin atau koordinator.
+- Akses distribusi dibatasi berdasarkan role dan claim wilayah.
+- NIK penerima disamarkan pada response distribusi.
+- Query database menggunakan parameter dan operasi multi-langkah penting memakai transaksi.
 
-Endpoint distribusi berikut saat ini telah didaftarkan sebagai kerangka kerja (*scaffold*) yang mengembalikan respons transparan:
+## 12. Konteks Proyek
 
-| Method | Endpoint | Respon Status | Keterangan |
-| :--- | :--- | :---: | :--- |
-| `POST` | `/api/v1/distributions` | `501 Not Implemented` | Alokasi paket daging belum diimplementasikan |
-| `GET` | `/api/v1/distributions` | `200 OK` | Daftar alokasi distribusi (status: `scaffold_only`) |
-| `PATCH` | `/api/v1/distributions/:code/redeem` | `501 Not Implemented` | Alur penebusan kupon belum diimplementasikan |
-| `PATCH` | `/api/v1/distributions/:code/cancel` | `501 Not Implemented` | Alur pembatalan kupon belum diimplementasikan |
-
----
-
-## 11. Current Implementation Status
-
-| Komponen / Fitur | Status Implementasi | Keterangan |
-| :--- | :---: | :--- |
-| **Health Check (`GET /health`)** | **Selesai (100%)** | Pengecekan server Fiber & ping koneksi database PostgreSQL. |
-| **Animals CRUD** | **Selesai (100%)** | Validasi aturan bisnis lengkap, repository, dan HTTP endpoint. |
-| **Database Migration** | **Selesai (100%)** | 4 tabel (`users`, `animals`, `distributions`, `distribution_logs`). |
-| **Unit & Integration Tests** | **Selesai (100%)** | 41 pengujian otomatis lolos (model, rules, service, HTTP route). |
-| **Distribution API** | **Scaffold Only** | Route dan service stub siap; business logic alokasi belum dibuka. |
-| **Authentication & Authorization** | **Belum** | Fitur registrasi/login JWT berada di luar cakupan rilis ini. |
-
----
-
-## 12. License
-
-Proyek ini dikembangkan untuk keperluan akademik Praktikum Pemrograman Backend (Semester 5).
+Proyek ini dikembangkan untuk keperluan akademik Praktikum Pemrograman Backend Lanjut, Semester 5.
