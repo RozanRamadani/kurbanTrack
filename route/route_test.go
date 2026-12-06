@@ -939,7 +939,6 @@ func TestHTTP_Distribution_Cancel_NotFound(t *testing.T) {
 	}
 }
 
-
 // ----------------------------------------------------------------------------
 // TEST CASES: DISTRIBUTION AUDIT LOG HTTP ENDPOINT
 // ----------------------------------------------------------------------------
@@ -981,8 +980,8 @@ func TestHTTP_Distribution_GetLogs_Success(t *testing.T) {
 	var result struct {
 		Success bool `json:"success"`
 		Data    struct {
-			CouponCode     string                 `json:"coupon_code"`
-			DistributionID int                    `json:"distribution_id"`
+			CouponCode     string                  `json:"coupon_code"`
+			DistributionID int                     `json:"distribution_id"`
 			Logs           []model.DistributionLog `json:"logs"`
 		} `json:"data"`
 	}
