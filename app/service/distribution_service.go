@@ -151,7 +151,7 @@ func handleDistributionError(c *fiber.Ctx, err error, notFoundMsg string) error 
 		return c.Status(fiber.StatusUnauthorized).JSON(
 			helper.ErrorResponse("Identitas pengguna belum terautentikasi", nil),
 		)
-	case errors.Is(err, ErrForbidden):
+	case errors.Is(err, ErrForbidden), errors.Is(err, repository.ErrForbiddenRegion):
 		return c.Status(fiber.StatusForbidden).JSON(
 			helper.ErrorResponse("Akses ditolak: role atau wilayah Anda tidak diizinkan untuk aksi ini", nil),
 		)
@@ -294,23 +294,13 @@ func (s *distributionService) Redeem(c *fiber.Ctx) error {
 	if err := requireRole(auth, model.RolePanitiaDistribusi); err != nil {
 		return handleDistributionError(c, err, "")
 	}
-	if _, err := requireRegion(auth); err != nil {
+	regionRT, err := requireRegion(auth)
+	if err != nil {
 		return handleDistributionError(c, err, "")
 	}
 
-	ctx := c.Context()
-	existing, err := s.repo.FindByCouponCode(ctx, code)
-	if err != nil {
-		return handleDistributionError(c, err, "Data kupon distribusi tidak ditemukan")
-	}
-
-	if err := ValidateDistributionRedeem(existing); err != nil {
-		return c.Status(fiber.StatusConflict).JSON(
-			helper.ErrorResponse(err.Error(), nil),
-		)
-	}
-
-	updated, err := s.repo.RedeemCouponTx(ctx, code, auth.userID, "Penebusan kupon distribusi")
+	// Validasi status dan region dilakukan secara atomik di dalam transaksi repository.
+	updated, err := s.repo.RedeemCouponTx(c.Context(), code, auth.userID, regionRT, "Penebusan kupon distribusi")
 	if err != nil {
 		return handleDistributionError(c, err, "Data kupon distribusi tidak ditemukan")
 	}
@@ -333,23 +323,13 @@ func (s *distributionService) Cancel(c *fiber.Ctx) error {
 	if err := requireRole(auth, model.RoleKoordinatorWilayah); err != nil {
 		return handleDistributionError(c, err, "")
 	}
-	if _, err := requireRegion(auth); err != nil {
+	regionRT, err := requireRegion(auth)
+	if err != nil {
 		return handleDistributionError(c, err, "")
 	}
 
-	ctx := c.Context()
-	existing, err := s.repo.FindByCouponCode(ctx, code)
-	if err != nil {
-		return handleDistributionError(c, err, "Data kupon distribusi tidak ditemukan")
-	}
-
-	if err := ValidateDistributionCancel(existing); err != nil {
-		return c.Status(fiber.StatusConflict).JSON(
-			helper.ErrorResponse(err.Error(), nil),
-		)
-	}
-
-	updated, err := s.repo.CancelCouponTx(ctx, code, auth.userID, "Pembatalan kupon distribusi")
+	// Validasi status, region, dan pengembalian kuota dilakukan secara atomik di dalam transaksi repository.
+	updated, err := s.repo.CancelCouponTx(c.Context(), code, auth.userID, regionRT, "Pembatalan kupon distribusi")
 	if err != nil {
 		return handleDistributionError(c, err, "Data kupon distribusi tidak ditemukan")
 	}
