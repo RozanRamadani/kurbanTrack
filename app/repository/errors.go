@@ -21,6 +21,9 @@ var (
 	// ErrInvalidStatusTransition dikembalikan ketika perubahan status kupon tidak valid.
 	ErrInvalidStatusTransition = errors.New("invalid distribution status transition")
 
+	// ErrForbiddenRegion dikembalikan ketika akses atau mutasi distribusi berada di luar wilayah pengguna.
+	ErrForbiddenRegion = errors.New("distribution is outside user region")
+
 	// ErrAnimalNotSlaughtered dikembalikan ketika hewan qurban belum berstatus slaughtered.
 	ErrAnimalNotSlaughtered = errors.New("hewan qurban belum berstatus slaughtered")
 

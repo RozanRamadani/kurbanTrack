@@ -40,6 +40,7 @@ func SetupRoutes(
 		distributions.Post("/", middleware.RequireRole(model.RoleKoordinatorWilayah), distributionService.Create)
 		distributions.Get("/", middleware.RequireRole(model.RoleAdmin, model.RoleKoordinatorWilayah, model.RolePanitiaDistribusi), distributionService.FindAll)
 		distributions.Patch("/:code/redeem", middleware.RequireRole(model.RolePanitiaDistribusi), distributionService.Redeem)
-		distributions.Patch("/:code/cancel", middleware.RequireRole(model.RoleAdmin, model.RoleKoordinatorWilayah), distributionService.Cancel)
+		distributions.Patch("/:code/cancel", middleware.RequireRole(model.RoleKoordinatorWilayah), distributionService.Cancel)
+		distributions.Get("/:code/logs", middleware.RequireRole(model.RoleAdmin, model.RoleKoordinatorWilayah, model.RolePanitiaDistribusi), distributionService.GetLogs)
 	}
 }
