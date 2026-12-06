@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"kurbantrack-backend/app/model"
@@ -39,15 +40,46 @@ func mapPgError(err error) error {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
 		switch pgErr.Code {
-		case "23505": // unique_violation
+		case "23505": // unique_violation (coupon_code atau recipient_nik duplikat)
 			return ErrConflict
 		case "23503": // foreign_key_violation
 			return ErrForeignKeyViolation
 		case "23514": // check_violation
 			return ErrConstraintViolation
+		case "40001", "40P01": // serialization_failure / deadlock_detected
+			return ErrConcurrentConflict
 		}
 	}
 	return err
+}
+
+func insertDistributionLogTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	distributionID int,
+	actorID int,
+	fromStatus *string,
+	toStatus string,
+	note string,
+) error {
+	if distributionID <= 0 || actorID <= 0 || strings.TrimSpace(toStatus) == "" {
+		return ErrConstraintViolation
+	}
+
+	var notePtr *string
+	if trimmed := strings.TrimSpace(note); trimmed != "" {
+		notePtr = &trimmed
+	}
+
+	insertLogQuery := `
+		INSERT INTO distribution_logs (distribution_id, actor_id, from_status, to_status, note)
+		VALUES ($1, $2, $3, $4, $5)
+	`
+	if _, err := tx.Exec(ctx, insertLogQuery, distributionID, actorID, fromStatus, toStatus, notePtr); err != nil {
+		return mapPgError(err)
+	}
+
+	return nil
 }
 
 func (r *distributionRepository) Create(ctx context.Context, dist *model.Distribution) error {
@@ -204,39 +236,52 @@ func (r *distributionRepository) UpdateStatus(ctx context.Context, id int, statu
 }
 
 func (r *distributionRepository) AllocateCouponTx(ctx context.Context, dist *model.Distribution, actorID int, note string) error {
-	tx, err := r.db.Begin(ctx)
+	tx, err := r.db.BeginTx(ctx, pgx.TxOptions{
+		IsoLevel: pgx.ReadCommitted,
+	})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	// 1. Kunci baris hewan (row-level lock) dan validasi sisa kuota paket
+	// 1. Kunci baris hewan (row-level lock), validasi status slaughtered & sisa kuota paket
+	var status string
 	var estimatedPackages, allocatedPackages int
 	lockAnimalQuery := `
-		SELECT estimated_packages, allocated_packages
+		SELECT status, estimated_packages, allocated_packages
 		FROM animals
 		WHERE id = $1
 		FOR UPDATE
 	`
-	if err := tx.QueryRow(ctx, lockAnimalQuery, dist.AnimalID).Scan(&estimatedPackages, &allocatedPackages); err != nil {
+	if err := tx.QueryRow(ctx, lockAnimalQuery, dist.AnimalID).Scan(&status, &estimatedPackages, &allocatedPackages); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
-		return err
+		return mapPgError(err)
+	}
+
+	if status != "slaughtered" {
+		return ErrAnimalNotSlaughtered
 	}
 
 	if allocatedPackages >= estimatedPackages {
 		return ErrQuotaExceeded
 	}
 
-	// 2. Tambah counter allocated_packages pada tabel animals
+	// 2. Tambah counter allocated_packages secara atomik dengan guard kondisi terakhir
 	updateAnimalQuery := `
 		UPDATE animals
 		SET allocated_packages = allocated_packages + 1
 		WHERE id = $1
+		  AND status = 'slaughtered'
+		  AND allocated_packages < estimated_packages
 	`
-	if _, err := tx.Exec(ctx, updateAnimalQuery, dist.AnimalID); err != nil {
+	cmdTag, err := tx.Exec(ctx, updateAnimalQuery, dist.AnimalID)
+	if err != nil {
 		return mapPgError(err)
+	}
+	if cmdTag.RowsAffected() == 0 {
+		return ErrQuotaExceeded
 	}
 
 	// 3. Simpan kupon baru ke tabel distributions
@@ -263,19 +308,17 @@ func (r *distributionRepository) AllocateCouponTx(ctx context.Context, dist *mod
 	}
 
 	// 4. Catat jejak audit awal ke distribution_logs (from_status = NULL -> allocated)
-	insertLogQuery := `
-		INSERT INTO distribution_logs (distribution_id, actor_id, from_status, to_status, note)
-		VALUES ($1, $2, NULL, $3, $4)
-	`
-	if _, err := tx.Exec(ctx, insertLogQuery, dist.ID, actorID, dist.Status, note); err != nil {
-		return mapPgError(err)
+	if err := insertDistributionLogTx(ctx, tx, dist.ID, actorID, nil, dist.Status, note); err != nil {
+		return err
 	}
 
 	return tx.Commit(ctx)
 }
 
 func (r *distributionRepository) RedeemCouponTx(ctx context.Context, couponCode string, actorID int, note string) (*model.Distribution, error) {
-	tx, err := r.db.Begin(ctx)
+	tx, err := r.db.BeginTx(ctx, pgx.TxOptions{
+		IsoLevel: pgx.ReadCommitted,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -305,7 +348,7 @@ func (r *distributionRepository) RedeemCouponTx(ctx context.Context, couponCode 
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
 		}
-		return nil, err
+		return nil, mapPgError(err)
 	}
 
 	// Kupon hanya boleh di-redeem jika status saat ini adalah 'allocated'
@@ -313,7 +356,7 @@ func (r *distributionRepository) RedeemCouponTx(ctx context.Context, couponCode 
 		return nil, ErrInvalidStatusTransition
 	}
 
-	// 2. Perbarui status kupon menjadi 'redeemed' beserta timestamp penebusan
+	// 2. Perbarui status kupon menjadi 'redeemed' beserta timestamp penebusan secara atomik
 	now := time.Now().UTC()
 	prevStatus := dist.Status
 	dist.Status = model.DistributionStatusRedeemed
@@ -322,30 +365,32 @@ func (r *distributionRepository) RedeemCouponTx(ctx context.Context, couponCode 
 	updateQuery := `
 		UPDATE distributions
 		SET status = $1, redeemed_at = $2
-		WHERE id = $3
+		WHERE id = $3 AND status = $4
 	`
-	if _, err := tx.Exec(ctx, updateQuery, dist.Status, dist.RedeemedAt, dist.ID); err != nil {
+	cmdTag, err := tx.Exec(ctx, updateQuery, dist.Status, dist.RedeemedAt, dist.ID, prevStatus)
+	if err != nil {
 		return nil, mapPgError(err)
+	}
+	if cmdTag.RowsAffected() == 0 {
+		return nil, ErrInvalidStatusTransition
 	}
 
 	// 3. Catat audit trail perubahan status (allocated -> redeemed)
-	insertLogQuery := `
-		INSERT INTO distribution_logs (distribution_id, actor_id, from_status, to_status, note)
-		VALUES ($1, $2, $3, $4, $5)
-	`
-	if _, err := tx.Exec(ctx, insertLogQuery, dist.ID, actorID, prevStatus, dist.Status, note); err != nil {
-		return nil, mapPgError(err)
+	if err := insertDistributionLogTx(ctx, tx, dist.ID, actorID, &prevStatus, dist.Status, note); err != nil {
+		return nil, err
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		return nil, err
+		return nil, mapPgError(err)
 	}
 
 	return &dist, nil
 }
 
 func (r *distributionRepository) CancelCouponTx(ctx context.Context, couponCode string, actorID int, note string) (*model.Distribution, error) {
-	tx, err := r.db.Begin(ctx)
+	tx, err := r.db.BeginTx(ctx, pgx.TxOptions{
+		IsoLevel: pgx.ReadCommitted,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -375,7 +420,7 @@ func (r *distributionRepository) CancelCouponTx(ctx context.Context, couponCode 
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
 		}
-		return nil, err
+		return nil, mapPgError(err)
 	}
 
 	// Hanya kupon berstatus 'allocated' yang dapat dibatalkan
@@ -383,44 +428,44 @@ func (r *distributionRepository) CancelCouponTx(ctx context.Context, couponCode 
 		return nil, ErrInvalidStatusTransition
 	}
 
-	// 2. Ubah status kupon menjadi 'cancelled'
+	// 2. Ubah status kupon menjadi 'cancelled' secara atomik
 	prevStatus := dist.Status
 	dist.Status = model.DistributionStatusCancelled
 
 	updateDistQuery := `
 		UPDATE distributions
 		SET status = $1
-		WHERE id = $2
+		WHERE id = $2 AND status = $3
 	`
-	if _, err := tx.Exec(ctx, updateDistQuery, dist.Status, dist.ID); err != nil {
+	distCmdTag, err := tx.Exec(ctx, updateDistQuery, dist.Status, dist.ID, prevStatus)
+	if err != nil {
 		return nil, mapPgError(err)
 	}
+	if distCmdTag.RowsAffected() == 0 {
+		return nil, ErrInvalidStatusTransition
+	}
 
-	// 3. Kembalikan 1 kuota paket ke tabel animals
+	// 3. Kembalikan 1 kuota paket ke tabel animals dalam transaksi yang sama
 	releaseQuotaQuery := `
 		UPDATE animals
 		SET allocated_packages = allocated_packages - 1
 		WHERE id = $1 AND allocated_packages > 0
 	`
-	cmdTag, err := tx.Exec(ctx, releaseQuotaQuery, dist.AnimalID)
+	animalCmdTag, err := tx.Exec(ctx, releaseQuotaQuery, dist.AnimalID)
 	if err != nil {
 		return nil, mapPgError(err)
 	}
-	if cmdTag.RowsAffected() == 0 {
+	if animalCmdTag.RowsAffected() == 0 {
 		return nil, ErrConstraintViolation
 	}
 
 	// 4. Catat audit trail pembatalan (allocated -> cancelled)
-	insertLogQuery := `
-		INSERT INTO distribution_logs (distribution_id, actor_id, from_status, to_status, note)
-		VALUES ($1, $2, $3, $4, $5)
-	`
-	if _, err := tx.Exec(ctx, insertLogQuery, dist.ID, actorID, prevStatus, dist.Status, note); err != nil {
-		return nil, mapPgError(err)
+	if err := insertDistributionLogTx(ctx, tx, dist.ID, actorID, &prevStatus, dist.Status, note); err != nil {
+		return nil, err
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		return nil, err
+		return nil, mapPgError(err)
 	}
 
 	return &dist, nil
