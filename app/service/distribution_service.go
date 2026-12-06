@@ -205,12 +205,24 @@ func (s *distributionService) Redeem(c *fiber.Ctx) error {
 	)
 }
 
-// Cancel menangani endpoint PATCH /api/v1/distributions/:code/cancel (scaffold only).
 func (s *distributionService) Cancel(c *fiber.Ctx) error {
-	code := c.Params("code")
-	if code == "" {
-		return c.Status(fiber.StatusBadRequest).JSON(
-			helper.ErrorResponse("Kode kupon wajib diisi", nil),
+	code := strings.TrimSpace(c.Params("code"))
+	if err := ValidateCouponCode(code); err != nil {
+		return handleDistributionError(c, err, "")
+	}
+
+	if _, err := actorIDFromContext(c); err != nil {
+		return handleDistributionError(c, err, "")
+	}
+
+	existing, err := s.repo.FindByCouponCode(c.Context(), code)
+	if err != nil {
+		return handleDistributionError(c, err, "Data kupon distribusi tidak ditemukan")
+	}
+
+	if err := ValidateDistributionCancel(existing); err != nil {
+		return c.Status(fiber.StatusConflict).JSON(
+			helper.ErrorResponse(err.Error(), nil),
 		)
 	}
 
