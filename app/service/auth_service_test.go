@@ -1,12 +1,19 @@
 package service_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
+	"github.com/gofiber/fiber/v2"
 	"kurbantrack-backend/app/model"
 	"kurbantrack-backend/app/repository"
 	"kurbantrack-backend/app/service"
@@ -359,5 +366,187 @@ func TestAuthService_LoginUser_RepositoryGenericError(t *testing.T) {
 	_, err := svc.LoginUser(context.Background(), loginReq)
 	if err == nil || err.Error() != "db query timeout" {
 		t.Errorf("Ekspektasi db query timeout, didapat: %v", err)
+	}
+}
+
+func TestAuthService_RegisterAndLogin_Exact72Bytes_Success(t *testing.T) {
+	t.Setenv("JWT_SECRET", "test-secret-key-for-auth-tests")
+	repo := newMockUserRepoForServiceTest()
+	svc := service.NewAuthService(repo)
+	ctx := context.Background()
+
+	cases := []struct {
+		name     string
+		email    string
+		password string
+	}{
+		{
+			name:     "ASCII tepat 72 byte",
+			email:    "ascii72@kurbantrack.local",
+			password: strings.Repeat("a", 72),
+		},
+		{
+			name:     "UTF-8 multi-byte tepat 72 byte",
+			email:    "utf872@kurbantrack.local",
+			password: strings.Repeat("é", 36),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if len(tc.password) != 72 {
+				t.Fatalf("Setup harus tepat 72 byte, didapat %d", len(tc.password))
+			}
+
+			res, err := svc.RegisterUser(ctx, &model.UserCreateRequest{
+				Name:     "User 72",
+				Email:    tc.email,
+				Password: tc.password,
+				Role:     model.RolePanitiaDistribusi,
+			})
+			if err != nil {
+				t.Fatalf("RegisterUser gagal untuk password 72 byte: %v", err)
+			}
+			if res.Email != tc.email {
+				t.Errorf("Ekspektasi email %s, didapat %s", tc.email, res.Email)
+			}
+
+			loginRes, err := svc.LoginUser(ctx, &model.UserLoginRequest{
+				Email:    tc.email,
+				Password: tc.password,
+			})
+			if err != nil {
+				t.Fatalf("LoginUser gagal untuk password 72 byte: %v", err)
+			}
+			if loginRes.Token == "" {
+				t.Error("Token JWT tidak boleh kosong")
+			}
+		})
+	}
+}
+
+func TestAuthService_RegisterUser_PasswordExceeds72Bytes_ASCII(t *testing.T) {
+	repo := newMockUserRepoForServiceTest()
+	svc := service.NewAuthService(repo)
+
+	_, err := svc.RegisterUser(context.Background(), &model.UserCreateRequest{
+		Name:     "Budi Panjang",
+		Email:    "long73@kurbantrack.local",
+		Password: strings.Repeat("x", 73),
+		Role:     model.RolePanitiaDistribusi,
+	})
+	if err == nil {
+		t.Fatal("RegisterUser seharusnya gagal untuk password 73 byte")
+	}
+
+	var valErr *service.ValidationError
+	if !errors.As(err, &valErr) || valErr.Field != "password" {
+		t.Errorf("Ekspektasi ValidationError pada field 'password', didapat: %v", err)
+	}
+}
+
+func TestAuthService_RegisterUser_PasswordExceeds72Bytes_MultibyteUTF8(t *testing.T) {
+	repo := newMockUserRepoForServiceTest()
+	svc := service.NewAuthService(repo)
+
+	pw := strings.Repeat("🔒", 19) // 19 rune, 76 byte
+	if utf8.RuneCountInString(pw) >= 72 || len(pw) <= 72 {
+		t.Fatalf("Setup UTF-8 tidak valid: runes=%d bytes=%d", utf8.RuneCountInString(pw), len(pw))
+	}
+
+	_, err := svc.RegisterUser(context.Background(), &model.UserCreateRequest{
+		Name:     "Budi UTF8",
+		Email:    "utf8long@kurbantrack.local",
+		Password: pw,
+		Role:     model.RolePanitiaDistribusi,
+	})
+	if err == nil {
+		t.Fatal("RegisterUser seharusnya gagal saat panjang byte UTF-8 > 72 byte")
+	}
+
+	var valErr *service.ValidationError
+	if !errors.As(err, &valErr) || valErr.Field != "password" {
+		t.Errorf("Ekspektasi ValidationError pada field 'password', didapat: %v", err)
+	}
+}
+
+func TestAuthService_RegisterHTTP_PasswordExceeds72Bytes_Returns400(t *testing.T) {
+	repo := newMockUserRepoForServiceTest()
+	svc := service.NewAuthService(repo)
+
+	app := fiber.New()
+	app.Post("/api/v1/auth/register", svc.Register)
+
+	invalidCases := []struct {
+		name     string
+		email    string
+		password string
+	}{
+		{
+			name:     "73 byte ASCII",
+			email:    "http73@kurbantrack.local",
+			password: strings.Repeat("p", 73),
+		},
+		{
+			name:     "37 rune multi-byte (74 byte)",
+			email:    "httputf8@kurbantrack.local",
+			password: strings.Repeat("é", 37),
+		},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			payload, _ := json.Marshal(model.UserCreateRequest{
+				Name:     "Tester HTTP",
+				Email:    tc.email,
+				Password: tc.password,
+			})
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/register", bytes.NewReader(payload))
+			req.Header.Set("Content-Type", "application/json")
+
+			resp, err := app.Test(req, -1)
+			if err != nil {
+				t.Fatalf("app.Test gagal: %v", err)
+			}
+			defer resp.Body.Close()
+
+			if resp.StatusCode != http.StatusBadRequest {
+				t.Errorf("Ekspektasi HTTP 400 Bad Request, didapat %d", resp.StatusCode)
+			}
+
+			var body struct {
+				Success bool                   `json:"success"`
+				Message string                 `json:"message"`
+				Error   map[string]interface{} `json:"error"`
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+				t.Fatalf("Gagal decode JSON response: %v", err)
+			}
+			if body.Success {
+				t.Error("Ekspektasi success=false")
+			}
+			if body.Error["field"] != "password" {
+				t.Errorf("Ekspektasi error.field='password', didapat %v", body.Error["field"])
+			}
+		})
+	}
+
+	// Pastikan password tepat 72 byte mengembalikan 201 Created via HTTP
+	validPayload, _ := json.Marshal(model.UserCreateRequest{
+		Name:     "Tester Valid 72",
+		Email:    "http72@kurbantrack.local",
+		Password: strings.Repeat("k", 72),
+	})
+	validReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/register", bytes.NewReader(validPayload))
+	validReq.Header.Set("Content-Type", "application/json")
+
+	validResp, err := app.Test(validReq, -1)
+	if err != nil {
+		t.Fatalf("app.Test valid 72 byte gagal: %v", err)
+	}
+	defer validResp.Body.Close()
+
+	if validResp.StatusCode != http.StatusCreated {
+		t.Errorf("Ekspektasi HTTP 201 Created untuk password 72 byte, didapat %d", validResp.StatusCode)
 	}
 }

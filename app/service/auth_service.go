@@ -52,6 +52,13 @@ func (s *authService) RegisterUser(ctx context.Context, req *model.UserCreateReq
 		}
 	}
 
+	if len(req.Password) > helper.MaxPasswordBytes {
+		return nil, &ValidationError{
+			Field:   "password",
+			Message: "Password maksimal 72 byte",
+		}
+	}
+
 	role := strings.TrimSpace(req.Role)
 	if role == "" {
 		role = model.RolePanitiaDistribusi
@@ -66,6 +73,12 @@ func (s *authService) RegisterUser(ctx context.Context, req *model.UserCreateReq
 
 	hashed, err := helper.HashPassword(req.Password)
 	if err != nil {
+		if errors.Is(err, helper.ErrPasswordTooLong) {
+			return nil, &ValidationError{
+				Field:   "password",
+				Message: "Password maksimal 72 byte",
+			}
+		}
 		return nil, err
 	}
 
