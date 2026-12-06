@@ -1038,3 +1038,86 @@ func TestHTTP_Distribution_GetLogs_RequiresAuthentication(t *testing.T) {
 		t.Errorf("Ekspektasi status 401 Unauthorized, didapat %d", resp.StatusCode)
 	}
 }
+
+
+func TestHTTP_Distribution_FindAll_IsolatesRegionAndMasksNIK(t *testing.T) {
+	app, _, distRepo := setupTestAppWithDist()
+	region := "RT01"
+	token := generateTestTokenWithRegion(t, model.RolePanitiaDistribusi, &region)
+	distRepo.distributions[1] = &model.Distribution{ID: 1, CouponCode: "KBN-0000000000000001", RecipientNIK: "3578123456789012", RecipientName: "Penerima RT01", RecipientRT: "RT01", Status: model.DistributionStatusAllocated}
+	distRepo.distributions[2] = &model.Distribution{ID: 2, CouponCode: "KBN-0000000000000002", RecipientNIK: "3578123456789013", RecipientName: "Penerima RT02", RecipientRT: "RT02", Status: model.DistributionStatusAllocated}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/distributions", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := app.Test(req, -1)
+	if err != nil { t.Fatalf("Gagal request daftar distribusi: %v", err) }
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK { t.Fatalf("Ekspektasi 200 OK, didapat %d", resp.StatusCode) }
+
+	var envelope helper.Response
+	if err := json.NewDecoder(resp.Body).Decode(&envelope); err != nil { t.Fatalf("Gagal decode daftar distribusi: %v", err) }
+	data, err := json.Marshal(envelope.Data)
+	if err != nil { t.Fatalf("Gagal encode data response: %v", err) }
+	var distributions []model.DistributionResponse
+	if err := json.Unmarshal(data, &distributions); err != nil { t.Fatalf("Gagal decode data distribusi: %v", err) }
+	if !envelope.Success || len(distributions) != 1 { t.Fatalf("Data harus hanya berisi satu distribusi wilayah RT01: %+v", distributions) }
+	if distributions[0].RecipientRT != "RT01" { t.Errorf("Data wilayah lain bocor: %+v", distributions[0]) }
+	if distributions[0].RecipientNIK != "357812******9012" { t.Errorf("NIK harus disamarkan, didapat %q", distributions[0].RecipientNIK) }
+}
+
+func TestHTTP_Distribution_Create_SuccessUsesAuthenticatedCoordinator(t *testing.T) {
+	app, animalRepo, distRepo := setupTestAppWithDist()
+	region := "RT01"
+	token := generateTestTokenWithRegion(t, model.RoleKoordinatorWilayah, &region)
+	animalRepo.animals[1] = &model.Animal{ID: 1, Code: "SP-READY", Species: model.SpeciesSapi, SohibulName: "Shohibul Uji", WeightKg: 350, EstimatedPackages: 10, AllocatedPackages: 0, Status: model.AnimalStatusSlaughtered}
+	payload := model.DistributionCreateRequest{AnimalID: 1, CoordinatorID: 999, RecipientNIK: "3578123456789012", RecipientName: "Penerima Uji", RecipientRT: region}
+	body, _ := json.Marshal(payload)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/distributions", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := app.Test(req, -1)
+	if err != nil { t.Fatalf("Gagal request alokasi distribusi: %v", err) }
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		responseBody, _ := io.ReadAll(resp.Body)
+		t.Fatalf("Ekspektasi 201 Created, didapat %d: %s", resp.StatusCode, responseBody)
+	}
+	var envelope helper.Response
+	if err := json.NewDecoder(resp.Body).Decode(&envelope); err != nil { t.Fatalf("Gagal decode response alokasi: %v", err) }
+	data, _ := json.Marshal(envelope.Data)
+	var distribution model.DistributionResponse
+	if err := json.Unmarshal(data, &distribution); err != nil { t.Fatalf("Gagal decode data alokasi: %v", err) }
+	if !envelope.Success { t.Fatal("Ekspektasi success=true") }
+	if distribution.CoordinatorID != 1 { t.Errorf("CoordinatorID harus berasal dari JWT (1), didapat %d", distribution.CoordinatorID) }
+	if distribution.Status != model.DistributionStatusAllocated { t.Errorf("Status kupon harus allocated, didapat %q", distribution.Status) }
+	if distribution.RecipientNIK != "357812******9012" { t.Errorf("NIK response harus disamarkan, didapat %q", distribution.RecipientNIK) }
+	if len(distRepo.distributions) != 1 { t.Errorf("Ekspektasi satu alokasi tersimpan di mock repository, didapat %d", len(distRepo.distributions)) }
+}
+
+func TestHTTP_Distribution_Redeem_Success(t *testing.T) {
+	app, _, distRepo := setupTestAppWithDist()
+	region := "RT01"
+	token := generateTestTokenWithRegion(t, model.RolePanitiaDistribusi, &region)
+	distRepo.distributions[1] = &model.Distribution{ID: 1, CouponCode: "KBN-0000000000000001", RecipientNIK: "3578123456789012", RecipientName: "Penerima Uji", RecipientRT: region, Status: model.DistributionStatusAllocated}
+	req := httptest.NewRequest(http.MethodPatch, "/api/v1/distributions/KBN-0000000000000001/redeem", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := app.Test(req, -1)
+	if err != nil { t.Fatalf("Gagal request redeem: %v", err) }
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK { t.Errorf("Ekspektasi 200 OK saat redeem, didapat %d", resp.StatusCode) }
+	if distRepo.distributions[1].Status != model.DistributionStatusRedeemed { t.Errorf("Status kupon harus redeemed, didapat %q", distRepo.distributions[1].Status) }
+}
+
+func TestHTTP_Distribution_Cancel_Success(t *testing.T) {
+	app, _, distRepo := setupTestAppWithDist()
+	region := "RT01"
+	token := generateTestTokenWithRegion(t, model.RoleKoordinatorWilayah, &region)
+	distRepo.distributions[1] = &model.Distribution{ID: 1, CouponCode: "KBN-0000000000000001", RecipientNIK: "3578123456789012", RecipientName: "Penerima Uji", RecipientRT: region, Status: model.DistributionStatusAllocated}
+	req := httptest.NewRequest(http.MethodPatch, "/api/v1/distributions/KBN-0000000000000001/cancel", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := app.Test(req, -1)
+	if err != nil { t.Fatalf("Gagal request cancel: %v", err) }
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK { t.Errorf("Ekspektasi 200 OK saat cancel, didapat %d", resp.StatusCode) }
+	if distRepo.distributions[1].Status != model.DistributionStatusCancelled { t.Errorf("Status kupon harus cancelled, didapat %q", distRepo.distributions[1].Status) }
+}
