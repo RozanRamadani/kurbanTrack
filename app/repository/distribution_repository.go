@@ -210,19 +210,24 @@ func (r *distributionRepository) AllocateCouponTx(ctx context.Context, dist *mod
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	// 1. Kunci baris hewan (row-level lock) dan validasi sisa kuota paket
+	// 1. Kunci baris hewan (row-level lock), validasi status slaughtered & sisa kuota paket
+	var status string
 	var estimatedPackages, allocatedPackages int
 	lockAnimalQuery := `
-		SELECT estimated_packages, allocated_packages
+		SELECT status, estimated_packages, allocated_packages
 		FROM animals
 		WHERE id = $1
 		FOR UPDATE
 	`
-	if err := tx.QueryRow(ctx, lockAnimalQuery, dist.AnimalID).Scan(&estimatedPackages, &allocatedPackages); err != nil {
+	if err := tx.QueryRow(ctx, lockAnimalQuery, dist.AnimalID).Scan(&status, &estimatedPackages, &allocatedPackages); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
 		return err
+	}
+
+	if status != "slaughtered" {
+		return ErrAnimalNotSlaughtered
 	}
 
 	if allocatedPackages >= estimatedPackages {
