@@ -335,6 +335,11 @@ func setupTestApp() (*fiber.App, *mockAnimalRepoForHTTP) {
 }
 
 func setupTestAppWithDist() (*fiber.App, *mockAnimalRepoForHTTP, *mockDistributionRepoForHTTP) {
+	app, animalRepo, distRepo, _ := setupTestAppWithAudit()
+	return app, animalRepo, distRepo
+}
+
+func setupTestAppWithAudit() (*fiber.App, *mockAnimalRepoForHTTP, *mockDistributionRepoForHTTP, *mockDistributionLogRepoForHTTP) {
 	_ = os.Setenv("JWT_SECRET", "test-secret-key-for-route-tests")
 	userRepo := newMockUserRepoForHTTP()
 	repo := newMockAnimalRepoForHTTP()
@@ -347,7 +352,7 @@ func setupTestAppWithDist() (*fiber.App, *mockAnimalRepoForHTTP, *mockDistributi
 	healthService := service.NewHealthService(nil)
 
 	app := config.NewApp(healthService, authService, animalService, distributionService)
-	return app, repo, distRepo
+	return app, repo, distRepo, logRepo
 }
 
 func generateTestToken(t *testing.T, role string) string {
@@ -861,7 +866,7 @@ func TestHTTP_DeleteAnimal_NotFound(t *testing.T) {
 // TEST CASES: DISTRIBUTIONS (DENGAN AUTH & RBAC)
 // ----------------------------------------------------------------------------
 
-func TestHTTP_Distribution_Create_Scaffold(t *testing.T) {
+func TestHTTP_Distribution_Create_ValidatesRequest(t *testing.T) {
 	app, _ := setupTestApp()
 	region := "RT01"
 	token := generateTestTokenWithRegion(t, model.RoleKoordinatorWilayah, &region)
@@ -880,7 +885,7 @@ func TestHTTP_Distribution_Create_Scaffold(t *testing.T) {
 	}
 }
 
-func TestHTTP_Distribution_FindAll_Scaffold(t *testing.T) {
+func TestHTTP_Distribution_FindAll_RequiresRegionScopedAccess(t *testing.T) {
 	app, _ := setupTestApp()
 	region := "RT01"
 	token := generateTestTokenWithRegion(t, model.RolePanitiaDistribusi, &region)
@@ -898,7 +903,7 @@ func TestHTTP_Distribution_FindAll_Scaffold(t *testing.T) {
 	}
 }
 
-func TestHTTP_Distribution_Redeem_Scaffold(t *testing.T) {
+func TestHTTP_Distribution_Redeem_NotFound(t *testing.T) {
 	app, _ := setupTestApp()
 	region := "RT01"
 	token := generateTestTokenWithRegion(t, model.RolePanitiaDistribusi, &region)
@@ -916,7 +921,7 @@ func TestHTTP_Distribution_Redeem_Scaffold(t *testing.T) {
 	}
 }
 
-func TestHTTP_Distribution_Cancel_Scaffold(t *testing.T) {
+func TestHTTP_Distribution_Cancel_NotFound(t *testing.T) {
 	app, _ := setupTestApp()
 	region := "RT01"
 	token := generateTestTokenWithRegion(t, model.RoleKoordinatorWilayah, &region)
@@ -931,5 +936,105 @@ func TestHTTP_Distribution_Cancel_Scaffold(t *testing.T) {
 
 	if resp.StatusCode != http.StatusNotFound {
 		t.Errorf("Ekspektasi status 404 Not Found untuk kupon tidak ditemukan pada PATCH cancel, didapat %d", resp.StatusCode)
+	}
+}
+
+
+// ----------------------------------------------------------------------------
+// TEST CASES: DISTRIBUTION AUDIT LOG HTTP ENDPOINT
+// ----------------------------------------------------------------------------
+
+func TestHTTP_Distribution_GetLogs_Success(t *testing.T) {
+	app, _, distRepo, logRepo := setupTestAppWithAudit()
+	region := "RT01"
+	token := generateTestTokenWithRegion(t, model.RolePanitiaDistribusi, &region)
+
+	distRepo.distributions[1] = &model.Distribution{
+		ID: 1, CouponCode: "KBN-0123456789ABCDEF", AnimalID: 1,
+		CoordinatorID: 1, RecipientNIK: "3578123456789012",
+		RecipientName: "Penerima Uji", RecipientRT: region,
+		Status: model.DistributionStatusAllocated, CreatedAt: time.Now(),
+	}
+	logRepo.logs = append(logRepo.logs, model.DistributionLog{
+		ID: 1, DistributionID: 1, ActorID: 1,
+		ToStatus: model.DistributionStatusAllocated,
+		CreatedAt: time.Now(),
+	})
+	logRepo.nextID = 2
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/distributions/KBN-0123456789ABCDEF/logs", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+
+	resp, err := app.Test(req, -1)
+	if err != nil {
+		t.Fatalf("Gagal request audit log: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("Ekspektasi status 200 OK, didapat %d: %s", resp.StatusCode, body)
+	}
+
+	var result struct {
+		Success bool `json:"success"`
+		Data struct {
+			CouponCode string `json:"coupon_code"`
+			DistributionID int `json:"distribution_id"`
+			Logs []model.DistributionLog `json:"logs"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		t.Fatalf("Gagal decode response audit log: %v", err)
+	}
+	if !result.Success {
+		t.Fatal("Ekspektasi success=true")
+	}
+	if result.Data.CouponCode != "KBN-0123456789ABCDEF" || result.Data.DistributionID != 1 {
+		t.Fatalf("Identitas distribusi tidak sesuai: %+v", result.Data)
+	}
+	if len(result.Data.Logs) != 1 || result.Data.Logs[0].ToStatus != model.DistributionStatusAllocated {
+		t.Fatalf("Riwayat audit log tidak sesuai: %+v", result.Data.Logs)
+	}
+}
+
+func TestHTTP_Distribution_GetLogs_ForbiddenOutsideRegion(t *testing.T) {
+	app, _, distRepo, _ := setupTestAppWithAudit()
+	userRegion := "RT02"
+	token := generateTestTokenWithRegion(t, model.RoleKoordinatorWilayah, &userRegion)
+
+	distRepo.distributions[1] = &model.Distribution{
+		ID: 1, CouponCode: "KBN-0123456789ABCDEF", AnimalID: 1,
+		CoordinatorID: 1, RecipientNIK: "3578123456789012",
+		RecipientName: "Penerima Uji", RecipientRT: "RT01",
+		Status: model.DistributionStatusAllocated, CreatedAt: time.Now(),
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/distributions/KBN-0123456789ABCDEF/logs", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+
+	resp, err := app.Test(req, -1)
+	if err != nil {
+		t.Fatalf("Gagal request audit log lintas wilayah: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusForbidden {
+		t.Errorf("Ekspektasi status 403 Forbidden untuk wilayah berbeda, didapat %d", resp.StatusCode)
+	}
+}
+
+func TestHTTP_Distribution_GetLogs_RequiresAuthentication(t *testing.T) {
+	app, _, _, _ := setupTestAppWithAudit()
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/distributions/KBN-0123456789ABCDEF/logs", nil)
+	resp, err := app.Test(req, -1)
+	if err != nil {
+		t.Fatalf("Gagal request tanpa autentikasi: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("Ekspektasi status 401 Unauthorized, didapat %d", resp.StatusCode)
 	}
 }
