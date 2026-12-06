@@ -42,26 +42,72 @@ func NewDistributionService(
 	}
 }
 
-func extractActorID(c *fiber.Ctx) (int, bool) {
-	val := c.Locals("user_id")
-	var actorID int
+type authScope struct {
+	ActorID  int
+	Role     string
+	RegionRT string
+	IsAdmin  bool
+}
 
+func extractAuthScope(c *fiber.Ctx) (authScope, error) {
+	var scope authScope
+
+	val := c.Locals("user_id")
 	switch v := val.(type) {
 	case int:
-		actorID = v
+		scope.ActorID = v
 	case int64:
-		actorID = int(v)
+		scope.ActorID = int(v)
 	case float64:
-		actorID = int(v)
-	default:
-		return 0, false
+		scope.ActorID = int(v)
+	}
+	if scope.ActorID <= 0 {
+		return scope, c.Status(fiber.StatusUnauthorized).JSON(
+			helper.ErrorResponse("Identitas pengguna pada token tidak valid", nil),
+		)
 	}
 
-	if actorID <= 0 {
-		return 0, false
+	roleVal, ok := c.Locals("role").(string)
+	if !ok || !model.IsValidRole(roleVal) {
+		return scope, c.Status(fiber.StatusUnauthorized).JSON(
+			helper.ErrorResponse("Role pengguna pada token tidak valid", nil),
+		)
+	}
+	scope.Role = roleVal
+	scope.IsAdmin = roleVal == model.RoleAdmin
+
+	if !scope.IsAdmin {
+		var rt string
+		switch r := c.Locals("region_rt").(type) {
+		case string:
+			rt = strings.TrimSpace(r)
+		case *string:
+			if r != nil {
+				rt = strings.TrimSpace(*r)
+			}
+		}
+
+		if rt == "" {
+			return scope, c.Status(fiber.StatusForbidden).JSON(
+				helper.ErrorResponse("Akses ditolak: region_rt wajib ada pada token untuk role non-admin", nil),
+			)
+		}
+		scope.RegionRT = rt
 	}
 
-	return actorID, true
+	return scope, nil
+}
+
+func (s *distributionService) ensureRegionAccess(c *fiber.Ctx, scope authScope, targetRT string) error {
+	if scope.IsAdmin {
+		return nil
+	}
+	if strings.TrimSpace(targetRT) != scope.RegionRT {
+		return c.Status(fiber.StatusForbidden).JSON(
+			helper.ErrorResponse("Akses ditolak: data berada di luar wilayah RT Anda", nil),
+		)
+	}
+	return nil
 }
 
 func mapDistributionServiceError(err error) (int, helper.Response) {
@@ -90,11 +136,9 @@ func mapDistributionServiceError(err error) (int, helper.Response) {
 
 // Create menangani endpoint POST /api/v1/distributions.
 func (s *distributionService) Create(c *fiber.Ctx) error {
-	actorID, ok := extractActorID(c)
-	if !ok {
-		return c.Status(fiber.StatusUnauthorized).JSON(
-			helper.ErrorResponse("Identitas pengguna pada token tidak valid", nil),
-		)
+	scope, err := extractAuthScope(c)
+	if err != nil {
+		return err
 	}
 
 	var req model.DistributionCreateRequest
@@ -105,11 +149,15 @@ func (s *distributionService) Create(c *fiber.Ctx) error {
 	}
 
 	// Pastikan actor/coordinator berasal dari JWT claims, bukan request body
-	req.CoordinatorID = actorID
+	req.CoordinatorID = scope.ActorID
 
 	if err := ValidateDistributionCreate(&req); err != nil {
 		status, resp := mapDistributionServiceError(err)
 		return c.Status(status).JSON(resp)
+	}
+
+	if err := s.ensureRegionAccess(c, scope, req.RecipientRT); err != nil {
+		return err
 	}
 
 	animal, err := s.animalRepo.FindByID(c.Context(), req.AnimalID)
@@ -127,7 +175,7 @@ func (s *distributionService) Create(c *fiber.Ctx) error {
 	dist := &model.Distribution{
 		CouponCode:    couponCode,
 		AnimalID:      req.AnimalID,
-		CoordinatorID: actorID,
+		CoordinatorID: scope.ActorID,
 		RecipientNIK:  strings.TrimSpace(req.RecipientNIK),
 		RecipientName: strings.TrimSpace(req.RecipientName),
 		RecipientRT:   strings.TrimSpace(req.RecipientRT),
@@ -135,7 +183,7 @@ func (s *distributionService) Create(c *fiber.Ctx) error {
 	}
 
 	note := fmt.Sprintf("Alokasi kupon %s untuk %s (RT %s)", dist.CouponCode, dist.RecipientName, dist.RecipientRT)
-	if err := s.repo.AllocateCouponTx(c.Context(), dist, actorID, note); err != nil {
+	if err := s.repo.AllocateCouponTx(c.Context(), dist, scope.ActorID, note); err != nil {
 		status, resp := mapDistributionServiceError(err)
 		return c.Status(status).JSON(resp)
 	}
@@ -145,18 +193,33 @@ func (s *distributionService) Create(c *fiber.Ctx) error {
 		Message: "Alokasi distribusi kupon berhasil dibuat",
 		Data: fiber.Map{
 			"distribution": dist,
-			"actor_id":     actorID,
+			"actor_id":     scope.ActorID,
 		},
 	})
 }
 
 // FindAll menangani endpoint GET /api/v1/distributions.
 func (s *distributionService) FindAll(c *fiber.Ctx) error {
+	scope, err := extractAuthScope(c)
+	if err != nil {
+		return err
+	}
+
 	dists, err := s.repo.FindAll(c.Context())
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(
 			helper.ErrorResponse("Terjadi kesalahan internal pada server", nil),
 		)
+	}
+
+	if !scope.IsAdmin {
+		filtered := make([]model.Distribution, 0, len(dists))
+		for _, d := range dists {
+			if strings.TrimSpace(d.RecipientRT) == scope.RegionRT {
+				filtered = append(filtered, d)
+			}
+		}
+		dists = filtered
 	}
 
 	return c.Status(fiber.StatusOK).JSON(helper.Response{
@@ -170,11 +233,9 @@ func (s *distributionService) FindAll(c *fiber.Ctx) error {
 
 // Redeem menangani endpoint PATCH /api/v1/distributions/:code/redeem.
 func (s *distributionService) Redeem(c *fiber.Ctx) error {
-	actorID, ok := extractActorID(c)
-	if !ok {
-		return c.Status(fiber.StatusUnauthorized).JSON(
-			helper.ErrorResponse("Identitas pengguna pada token tidak valid", nil),
-		)
+	scope, err := extractAuthScope(c)
+	if err != nil {
+		return err
 	}
 
 	code := strings.TrimSpace(c.Params("code"))
@@ -183,7 +244,17 @@ func (s *distributionService) Redeem(c *fiber.Ctx) error {
 		return c.Status(status).JSON(resp)
 	}
 
-	dist, err := s.repo.RedeemCouponTx(c.Context(), code, actorID, "Penebusan kupon distribusi")
+	existing, err := s.repo.FindByCouponCode(c.Context(), code)
+	if err != nil {
+		status, resp := mapDistributionServiceError(err)
+		return c.Status(status).JSON(resp)
+	}
+
+	if err := s.ensureRegionAccess(c, scope, existing.RecipientRT); err != nil {
+		return err
+	}
+
+	dist, err := s.repo.RedeemCouponTx(c.Context(), code, scope.ActorID, "Penebusan kupon distribusi")
 	if err != nil {
 		status, resp := mapDistributionServiceError(err)
 		return c.Status(status).JSON(resp)
@@ -194,18 +265,16 @@ func (s *distributionService) Redeem(c *fiber.Ctx) error {
 		Message: "Kupon distribusi berhasil ditebus",
 		Data: fiber.Map{
 			"distribution": dist,
-			"actor_id":     actorID,
+			"actor_id":     scope.ActorID,
 		},
 	})
 }
 
 // Cancel menangani endpoint PATCH /api/v1/distributions/:code/cancel.
 func (s *distributionService) Cancel(c *fiber.Ctx) error {
-	actorID, ok := extractActorID(c)
-	if !ok {
-		return c.Status(fiber.StatusUnauthorized).JSON(
-			helper.ErrorResponse("Identitas pengguna pada token tidak valid", nil),
-		)
+	scope, err := extractAuthScope(c)
+	if err != nil {
+		return err
 	}
 
 	code := strings.TrimSpace(c.Params("code"))
@@ -214,7 +283,17 @@ func (s *distributionService) Cancel(c *fiber.Ctx) error {
 		return c.Status(status).JSON(resp)
 	}
 
-	dist, err := s.repo.CancelCouponTx(c.Context(), code, actorID, "Pembatalan kupon distribusi")
+	existing, err := s.repo.FindByCouponCode(c.Context(), code)
+	if err != nil {
+		status, resp := mapDistributionServiceError(err)
+		return c.Status(status).JSON(resp)
+	}
+
+	if err := s.ensureRegionAccess(c, scope, existing.RecipientRT); err != nil {
+		return err
+	}
+
+	dist, err := s.repo.CancelCouponTx(c.Context(), code, scope.ActorID, "Pembatalan kupon distribusi")
 	if err != nil {
 		status, resp := mapDistributionServiceError(err)
 		return c.Status(status).JSON(resp)
@@ -225,13 +304,18 @@ func (s *distributionService) Cancel(c *fiber.Ctx) error {
 		Message: "Kupon distribusi berhasil dibatalkan",
 		Data: fiber.Map{
 			"distribution": dist,
-			"actor_id":     actorID,
+			"actor_id":     scope.ActorID,
 		},
 	})
 }
 
 // GetLogs menangani endpoint GET /api/v1/distributions/:code/logs.
 func (s *distributionService) GetLogs(c *fiber.Ctx) error {
+	scope, err := extractAuthScope(c)
+	if err != nil {
+		return err
+	}
+
 	code := strings.TrimSpace(c.Params("code"))
 	if err := ValidateCouponCode(code); err != nil {
 		status, resp := mapDistributionServiceError(err)
@@ -242,6 +326,10 @@ func (s *distributionService) GetLogs(c *fiber.Ctx) error {
 	if err != nil {
 		status, resp := mapDistributionServiceError(err)
 		return c.Status(status).JSON(resp)
+	}
+
+	if err := s.ensureRegionAccess(c, scope, dist.RecipientRT); err != nil {
+		return err
 	}
 
 	logs, err := s.logRepo.FindByDistributionID(c.Context(), dist.ID)
