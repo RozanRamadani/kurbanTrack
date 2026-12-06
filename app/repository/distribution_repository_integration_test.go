@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -15,18 +18,121 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+func validateSafeTestDatabaseName(t *testing.T, dbName string) {
+	t.Helper()
+
+	normalized := strings.ToLower(strings.TrimSpace(dbName))
+	if normalized == "" || !strings.HasSuffix(normalized, "_test") {
+		t.Fatalf(
+			"FAIL-FAST: menolak operasi test destruktif pada database %q; nama database test wajib berakhiran '_test' (contoh: kurbantrack_test)",
+			dbName,
+		)
+	}
+}
+
+func applyFreshTestMigrations(ctx context.Context, t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+
+	var activeDB string
+	if err := pool.QueryRow(ctx, `SELECT current_database()`).Scan(&activeDB); err != nil {
+		t.Fatalf("FAIL-FAST: gagal memverifikasi database aktif sebelum reset schema: %v", err)
+	}
+	validateSafeTestDatabaseName(t, activeDB)
+
+	// Reset schema public agar setiap eksekusi suite berada pada kondisi migration yang fresh & terisolasi
+	if _, err := pool.Exec(ctx, `
+		DROP SCHEMA IF EXISTS public CASCADE;
+		CREATE SCHEMA public;
+		GRANT ALL ON SCHEMA public TO CURRENT_USER;
+	`); err != nil {
+		t.Fatalf("gagal menyiapkan schema public yang bersih: %v", err)
+	}
+
+	migrationsDir := filepath.Join("..", "..", "migrations")
+	entries, err := os.ReadDir(migrationsDir)
+	if err != nil {
+		t.Fatalf("gagal membaca direktori migrations (%s): %v", migrationsDir, err)
+	}
+
+	var upFiles []string
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if strings.HasSuffix(name, ".sql") && !strings.HasSuffix(name, ".down.sql") {
+			upFiles = append(upFiles, name)
+		}
+	}
+	sort.Strings(upFiles)
+
+	if len(upFiles) == 0 {
+		t.Fatalf("tidak ditemukan file migration .sql di %s", migrationsDir)
+	}
+
+	for _, fileName := range upFiles {
+		fullPath := filepath.Join(migrationsDir, fileName)
+		sqlBytes, readErr := os.ReadFile(fullPath)
+		if readErr != nil {
+			t.Fatalf("gagal membaca file migration %s: %v", fullPath, readErr)
+		}
+		if _, execErr := pool.Exec(ctx, string(sqlBytes)); execErr != nil {
+			t.Fatalf("gagal mengeksekusi migration %s: %v", fileName, execErr)
+		}
+	}
+
+	// Validasi eksplisit bahwa seluruh tabel dan kolom kritikal sesuai dengan schema migration aktual
+	requiredColumns := map[string][]string{
+		"users":             {"id", "name", "email", "password_hash", "role", "region_rt"},
+		"animals":           {"id", "code", "species", "weight_kg", "sohibul_name", "estimated_packages", "allocated_packages", "status"},
+		"distributions":     {"id", "coupon_code", "animal_id", "coordinator_id", "recipient_nik", "recipient_name", "recipient_rt", "status", "redeemed_at"},
+		"distribution_logs": {"id", "distribution_id", "actor_id", "from_status", "to_status", "note"},
+	}
+
+	for tableName, cols := range requiredColumns {
+		for _, colName := range cols {
+			var exists bool
+			err := pool.QueryRow(ctx, `
+				SELECT EXISTS (
+					SELECT 1
+					FROM information_schema.columns
+					WHERE table_schema = 'public'
+					  AND table_name = $1
+					  AND column_name = $2
+				)
+			`, tableName, colName).Scan(&exists)
+			if err != nil {
+				t.Fatalf("gagal memvalidasi schema kolom %s.%s: %v", tableName, colName, err)
+			}
+			if !exists {
+				t.Fatalf("FAIL-FAST: schema database test tidak lengkap, kolom %s.%s tidak ditemukan", tableName, colName)
+			}
+		}
+	}
+}
+
 func setupTestDB(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 
-	dsn := os.Getenv("TEST_DATABASE_URL")
+	dsn := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
 	if dsn == "" {
 		t.Skip("skipping PostgreSQL integration test: TEST_DATABASE_URL is not set")
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	if appDSN := strings.TrimSpace(os.Getenv("DATABASE_URL")); appDSN != "" && dsn == appDSN {
+		t.Fatalf("FAIL-FAST: TEST_DATABASE_URL tidak boleh sama dengan DATABASE_URL aplikasi")
+	}
+
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatalf("gagal parsing TEST_DATABASE_URL: %v", err)
+	}
+	validateSafeTestDatabaseName(t, cfg.ConnConfig.Database)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	pool, err := pgxpool.New(ctx, dsn)
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		t.Fatalf("gagal membuat pool koneksi test DB: %v", err)
 	}
@@ -36,30 +142,14 @@ func setupTestDB(t *testing.T) *pgxpool.Pool {
 		t.Fatalf("gagal ping test DB: %v", err)
 	}
 
-	// Jalankan migrasi otomatis jika tabel belum tersedia di database test
-	var tableExists bool
-	err = pool.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1 FROM information_schema.tables
-			WHERE table_schema = 'public' AND table_name = 'distributions'
-		)
-	`).Scan(&tableExists)
-	if err != nil {
+	var activeDB string
+	if err := pool.QueryRow(ctx, `SELECT current_database()`).Scan(&activeDB); err != nil {
 		pool.Close()
-		t.Fatalf("gagal memeriksa skema tabel: %v", err)
+		t.Fatalf("gagal memverifikasi current_database(): %v", err)
 	}
+	validateSafeTestDatabaseName(t, activeDB)
 
-	if !tableExists {
-		migrationSQL, readErr := os.ReadFile("../../migrations/001_init_schema.sql")
-		if readErr != nil {
-			pool.Close()
-			t.Fatalf("gagal membaca migrations/001_init_schema.sql: %v", readErr)
-		}
-		if _, execErr := pool.Exec(ctx, string(migrationSQL)); execErr != nil {
-			pool.Close()
-			t.Fatalf("gagal mengeksekusi migrasi awal: %v", execErr)
-		}
-	}
+	applyFreshTestMigrations(ctx, t, pool)
 
 	cleanupTables(t, pool)
 	t.Cleanup(func() {
@@ -75,6 +165,13 @@ func cleanupTables(t *testing.T, pool *pgxpool.Pool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
+	// Fail-fast guard tepat sebelum TRUNCATE untuk mencegah penghapusan data non-test DB
+	var activeDB string
+	if err := pool.QueryRow(ctx, `SELECT current_database()`).Scan(&activeDB); err != nil {
+		t.Fatalf("FAIL-FAST: gagal memverifikasi database aktif sebelum cleanup: %v", err)
+	}
+	validateSafeTestDatabaseName(t, activeDB)
+
 	_, err := pool.Exec(ctx, `
 		TRUNCATE TABLE distribution_logs, distributions, animals, users
 		RESTART IDENTITY CASCADE
@@ -84,7 +181,6 @@ func cleanupTables(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// Catatan: sesuaikan daftar kolom INSERT di bawah jika migrations/001_init_schema.sql memiliki kolom NOT NULL tambahan.
 func seedTestUser(t *testing.T, pool *pgxpool.Pool, email, role, regionRT string) int {
 	t.Helper()
 	ctx := context.Background()
@@ -107,7 +203,7 @@ func seedTestAnimal(t *testing.T, pool *pgxpool.Pool, code, status string, estim
 
 	var animalID int
 	err := pool.QueryRow(ctx, `
-		INSERT INTO animals (code, animal_type, weight_kg, donor_name, estimated_packages, allocated_packages, status)
+		INSERT INTO animals (code, species, weight_kg, sohibul_name, estimated_packages, allocated_packages, status)
 		VALUES ($1, 'sapi', 350.0, 'Hamba Allah', $2, 0, $3)
 		RETURNING id
 	`, code, estimatedPackages, status).Scan(&animalID)
