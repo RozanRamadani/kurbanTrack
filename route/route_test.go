@@ -846,8 +846,8 @@ func TestHTTP_Distribution_Create_Scaffold(t *testing.T) {
 		t.Fatalf("Gagal request: %v", err)
 	}
 
-	if resp.StatusCode != http.StatusNotImplemented {
-		t.Errorf("Ekspektasi status 501 Not Implemented untuk scaffold POST distributions, didapat %d", resp.StatusCode)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("Ekspektasi status 400 Bad Request untuk payload kosong POST distributions, didapat %d", resp.StatusCode)
 	}
 }
 
@@ -880,8 +880,8 @@ func TestHTTP_Distribution_Redeem_Scaffold(t *testing.T) {
 		t.Fatalf("Gagal request: %v", err)
 	}
 
-	if resp.StatusCode != http.StatusNotImplemented {
-		t.Errorf("Ekspektasi status 501 Not Implemented untuk scaffold PATCH redeem, didapat %d", resp.StatusCode)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("Ekspektasi status 404 Not Found untuk kupon tidak ditemukan pada PATCH redeem, didapat %d", resp.StatusCode)
 	}
 }
 
@@ -897,7 +897,7 @@ func TestHTTP_Distribution_Cancel_Scaffold(t *testing.T) {
 		t.Fatalf("Gagal request: %v", err)
 	}
 
-	if resp.StatusCode != http.StatusNotImplemented {
-		t.Errorf("Ekspektasi status 501 Not Implemented untuk scaffold PATCH cancel, didapat %d", resp.StatusCode)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("Ekspektasi status 404 Not Found untuk kupon tidak ditemukan pada PATCH cancel, didapat %d", resp.StatusCode)
 	}
 }
