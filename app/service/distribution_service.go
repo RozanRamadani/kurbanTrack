@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 
+	"kurbantrack-backend/app/model"
 	"kurbantrack-backend/app/repository"
 	"kurbantrack-backend/helper"
 
@@ -100,8 +101,26 @@ func handleDistributionError(c *fiber.Ctx, err error, notFoundMsg string) error 
 	}
 }
 
-// Create menangani endpoint POST /api/v1/distributions (scaffold only).
 func (s *distributionService) Create(c *fiber.Ctx) error {
+	var req model.DistributionCreateRequest
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(
+			helper.ErrorResponse("Format request body tidak valid", err.Error()),
+		)
+	}
+
+	actorID, err := actorIDFromContext(c)
+	if err != nil {
+		return handleDistributionError(c, err, "")
+	}
+
+	// CoordinatorID selalu berasal dari JWT claims agar tidak dapat dimanipulasi via request body.
+	req.CoordinatorID = actorID
+
+	if err := ValidateDistributionCreate(&req); err != nil {
+		return handleDistributionError(c, err, "")
+	}
+
 	return c.Status(fiber.StatusNotImplemented).JSON(helper.Response{
 		Success: false,
 		Message: "Endpoint scaffold: Alokasi distribusi kupon belum diimplementasikan secara penuh",
