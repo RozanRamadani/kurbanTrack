@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"kurbantrack-backend/app/model"
@@ -50,6 +51,35 @@ func mapPgError(err error) error {
 		}
 	}
 	return err
+}
+
+func insertDistributionLogTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	distributionID int,
+	actorID int,
+	fromStatus *string,
+	toStatus string,
+	note string,
+) error {
+	if distributionID <= 0 || actorID <= 0 || strings.TrimSpace(toStatus) == "" {
+		return ErrConstraintViolation
+	}
+
+	var notePtr *string
+	if trimmed := strings.TrimSpace(note); trimmed != "" {
+		notePtr = &trimmed
+	}
+
+	insertLogQuery := `
+		INSERT INTO distribution_logs (distribution_id, actor_id, from_status, to_status, note)
+		VALUES ($1, $2, $3, $4, $5)
+	`
+	if _, err := tx.Exec(ctx, insertLogQuery, distributionID, actorID, fromStatus, toStatus, notePtr); err != nil {
+		return mapPgError(err)
+	}
+
+	return nil
 }
 
 func (r *distributionRepository) Create(ctx context.Context, dist *model.Distribution) error {
@@ -278,12 +308,8 @@ func (r *distributionRepository) AllocateCouponTx(ctx context.Context, dist *mod
 	}
 
 	// 4. Catat jejak audit awal ke distribution_logs (from_status = NULL -> allocated)
-	insertLogQuery := `
-		INSERT INTO distribution_logs (distribution_id, actor_id, from_status, to_status, note)
-		VALUES ($1, $2, NULL, $3, $4)
-	`
-	if _, err := tx.Exec(ctx, insertLogQuery, dist.ID, actorID, dist.Status, note); err != nil {
-		return mapPgError(err)
+	if err := insertDistributionLogTx(ctx, tx, dist.ID, actorID, nil, dist.Status, note); err != nil {
+		return err
 	}
 
 	return tx.Commit(ctx)
@@ -350,12 +376,8 @@ func (r *distributionRepository) RedeemCouponTx(ctx context.Context, couponCode 
 	}
 
 	// 3. Catat audit trail perubahan status (allocated -> redeemed)
-	insertLogQuery := `
-		INSERT INTO distribution_logs (distribution_id, actor_id, from_status, to_status, note)
-		VALUES ($1, $2, $3, $4, $5)
-	`
-	if _, err := tx.Exec(ctx, insertLogQuery, dist.ID, actorID, prevStatus, dist.Status, note); err != nil {
-		return nil, mapPgError(err)
+	if err := insertDistributionLogTx(ctx, tx, dist.ID, actorID, &prevStatus, dist.Status, note); err != nil {
+		return nil, err
 	}
 
 	if err := tx.Commit(ctx); err != nil {
@@ -438,12 +460,8 @@ func (r *distributionRepository) CancelCouponTx(ctx context.Context, couponCode 
 	}
 
 	// 4. Catat audit trail pembatalan (allocated -> cancelled)
-	insertLogQuery := `
-		INSERT INTO distribution_logs (distribution_id, actor_id, from_status, to_status, note)
-		VALUES ($1, $2, $3, $4, $5)
-	`
-	if _, err := tx.Exec(ctx, insertLogQuery, dist.ID, actorID, prevStatus, dist.Status, note); err != nil {
-		return nil, mapPgError(err)
+	if err := insertDistributionLogTx(ctx, tx, dist.ID, actorID, &prevStatus, dist.Status, note); err != nil {
+		return nil, err
 	}
 
 	if err := tx.Commit(ctx); err != nil {
