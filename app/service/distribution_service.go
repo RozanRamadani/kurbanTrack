@@ -38,6 +38,45 @@ func NewDistributionService(
 	}
 }
 
+func MaskNIK(nik string) string {
+	trimmed := strings.TrimSpace(nik)
+	if trimmed == "" {
+		return ""
+	}
+	runes := []rune(trimmed)
+	n := len(runes)
+	if n <= 4 {
+		return strings.Repeat("*", n)
+	}
+	if n <= 10 {
+		return strings.Repeat("*", n-2) + string(runes[n-2:])
+	}
+	return string(runes[:6]) + strings.Repeat("*", n-10) + string(runes[n-4:])
+}
+
+func toDistributionResponse(dist *model.Distribution) model.DistributionResponse {
+	return model.DistributionResponse{
+		ID:            dist.ID,
+		CouponCode:    dist.CouponCode,
+		AnimalID:      dist.AnimalID,
+		CoordinatorID: dist.CoordinatorID,
+		RecipientNIK:  MaskNIK(dist.RecipientNIK),
+		RecipientName: dist.RecipientName,
+		RecipientRT:   dist.RecipientRT,
+		Status:        dist.Status,
+		RedeemedAt:    dist.RedeemedAt,
+		CreatedAt:     dist.CreatedAt,
+	}
+}
+
+func toDistributionResponses(dists []model.Distribution) []model.DistributionResponse {
+	res := make([]model.DistributionResponse, 0, len(dists))
+	for i := range dists {
+		res = append(res, toDistributionResponse(&dists[i]))
+	}
+	return res
+}
+
 func actorIDFromContext(c *fiber.Ctx) (int, error) {
 	actorID, ok := c.Locals("user_id").(int)
 	if !ok || ValidateActorID(actorID) != nil {
@@ -154,7 +193,7 @@ func (s *distributionService) Create(c *fiber.Ctx) error {
 	}
 
 	return c.Status(fiber.StatusCreated).JSON(
-		helper.SuccessResponse("Alokasi kupon distribusi berhasil dibuat", dist),
+		helper.SuccessResponse("Alokasi kupon distribusi berhasil dibuat", toDistributionResponse(dist)),
 	)
 }
 
@@ -163,12 +202,9 @@ func (s *distributionService) FindAll(c *fiber.Ctx) error {
 	if err != nil {
 		return handleDistributionError(c, err, "")
 	}
-	if dists == nil {
-		dists = make([]model.Distribution, 0)
-	}
 
 	return c.Status(fiber.StatusOK).JSON(
-		helper.SuccessResponse("Daftar distribusi berhasil diambil", dists),
+		helper.SuccessResponse("Daftar distribusi berhasil diambil", toDistributionResponses(dists)),
 	)
 }
 
@@ -201,7 +237,7 @@ func (s *distributionService) Redeem(c *fiber.Ctx) error {
 	}
 
 	return c.Status(fiber.StatusOK).JSON(
-		helper.SuccessResponse("Kupon distribusi berhasil ditebus", updated),
+		helper.SuccessResponse("Kupon distribusi berhasil ditebus", toDistributionResponse(updated)),
 	)
 }
 
@@ -234,6 +270,6 @@ func (s *distributionService) Cancel(c *fiber.Ctx) error {
 	}
 
 	return c.Status(fiber.StatusOK).JSON(
-		helper.SuccessResponse("Kupon distribusi berhasil dibatalkan", updated),
+		helper.SuccessResponse("Kupon distribusi berhasil dibatalkan", toDistributionResponse(updated)),
 	)
 }

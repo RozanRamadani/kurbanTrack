@@ -31,3 +31,17 @@ type DistributionCreateRequest struct {
 	RecipientName string `json:"recipient_name"`
 	RecipientRT   string `json:"recipient_rt"`
 }
+
+// DistributionResponse adalah DTO response API distribusi dengan NIK tersamarkan.
+type DistributionResponse struct {
+	ID            int        `json:"id"`
+	CouponCode    string     `json:"coupon_code"`
+	AnimalID      int        `json:"animal_id"`
+	CoordinatorID int        `json:"coordinator_id"`
+	RecipientNIK  string     `json:"recipient_nik"`
+	RecipientName string     `json:"recipient_name"`
+	RecipientRT   string     `json:"recipient_rt"`
+	Status        string     `json:"status"`
+	RedeemedAt    *time.Time `json:"redeemed_at,omitempty"`
+	CreatedAt     time.Time  `json:"created_at"`
+}
