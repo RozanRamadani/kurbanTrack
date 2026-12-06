@@ -211,11 +211,13 @@ func (s *distributionService) Cancel(c *fiber.Ctx) error {
 		return handleDistributionError(c, err, "")
 	}
 
-	if _, err := actorIDFromContext(c); err != nil {
+	actorID, err := actorIDFromContext(c)
+	if err != nil {
 		return handleDistributionError(c, err, "")
 	}
 
-	existing, err := s.repo.FindByCouponCode(c.Context(), code)
+	ctx := c.Context()
+	existing, err := s.repo.FindByCouponCode(ctx, code)
 	if err != nil {
 		return handleDistributionError(c, err, "Data kupon distribusi tidak ditemukan")
 	}
@@ -226,13 +228,12 @@ func (s *distributionService) Cancel(c *fiber.Ctx) error {
 		)
 	}
 
-	return c.Status(fiber.StatusNotImplemented).JSON(helper.Response{
-		Success: false,
-		Message: "Endpoint scaffold: Pembatalan kupon distribusi belum diimplementasikan secara penuh",
-		Data: fiber.Map{
-			"coupon_code": code,
-			"endpoint":    "PATCH /api/v1/distributions/:code/cancel",
-			"status":      "scaffold_only",
-		},
-	})
+	updated, err := s.repo.CancelCouponTx(ctx, code, actorID, "Pembatalan kupon distribusi")
+	if err != nil {
+		return handleDistributionError(c, err, "Data kupon distribusi tidak ditemukan")
+	}
+
+	return c.Status(fiber.StatusOK).JSON(
+		helper.SuccessResponse("Kupon distribusi berhasil dibatalkan", updated),
+	)
 }
