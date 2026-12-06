@@ -91,5 +91,12 @@ func ValidateAnimalUpdate(req *model.AnimalUpdateRequest, currentAllocated int, 
 		return &ValidationError{Field: "status", Message: "Status hewan harus berupa 'registered', 'slaughtered', atau 'distributed'"}
 	}
 
+	if req.Status == model.AnimalStatusRegistered && (activeAllocations > 0 || currentAllocated > 0) {
+		return &ValidationError{
+			Field:   "status",
+			Message: "Status hewan tidak dapat dikembalikan ke 'registered' karena sudah memiliki alokasi distribusi",
+		}
+	}
+
 	return nil
 }
