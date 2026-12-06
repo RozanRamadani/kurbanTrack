@@ -1,13 +1,17 @@
 package service
 
 import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"strings"
+
 	"kurbantrack-backend/app/repository"
 	"kurbantrack-backend/helper"
 
 	"github.com/gofiber/fiber/v2"
 )
 
-// DistributionService mendefinisikan interface untuk endpoint scaffold fitur distribusi.
 type DistributionService interface {
 	Create(c *fiber.Ctx) error
 	FindAll(c *fiber.Ctx) error
@@ -21,8 +25,6 @@ type distributionService struct {
 	logRepo    repository.DistributionLogRepository
 }
 
-// NewDistributionService menginisialisasi DistributionService dengan dependency injection
-// DistributionRepository, AnimalRepository, dan DistributionLogRepository.
 func NewDistributionService(
 	repo repository.DistributionRepository,
 	animalRepo repository.AnimalRepository,
@@ -32,6 +34,69 @@ func NewDistributionService(
 		repo:       repo,
 		animalRepo: animalRepo,
 		logRepo:    logRepo,
+	}
+}
+
+func actorIDFromContext(c *fiber.Ctx) (int, error) {
+	actorID, ok := c.Locals("user_id").(int)
+	if !ok || ValidateActorID(actorID) != nil {
+		return 0, ErrUnauthorized
+	}
+	return actorID, nil
+}
+
+func generateCouponCode() (string, error) {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return "KBN-" + strings.ToUpper(hex.EncodeToString(b)), nil
+}
+
+func handleDistributionError(c *fiber.Ctx, err error, notFoundMsg string) error {
+	var valErr *ValidationError
+	if errors.As(err, &valErr) {
+		return c.Status(fiber.StatusBadRequest).JSON(
+			helper.ErrorResponse(valErr.Message, fiber.Map{
+				"field":  valErr.Field,
+				"detail": valErr.Message,
+			}),
+		)
+	}
+
+	switch {
+	case errors.Is(err, ErrUnauthorized):
+		return c.Status(fiber.StatusUnauthorized).JSON(
+			helper.ErrorResponse("Identitas pengguna belum terautentikasi", nil),
+		)
+	case errors.Is(err, ErrNotFound), errors.Is(err, repository.ErrNotFound):
+		return c.Status(fiber.StatusNotFound).JSON(
+			helper.ErrorResponse(notFoundMsg, nil),
+		)
+	case errors.Is(err, ErrQuotaExceeded), errors.Is(err, repository.ErrQuotaExceeded):
+		return c.Status(fiber.StatusConflict).JSON(
+			helper.ErrorResponse(ErrQuotaExceeded.Error(), nil),
+		)
+	case errors.Is(err, ErrInvalidCouponStatus), errors.Is(err, repository.ErrInvalidStatusTransition):
+		return c.Status(fiber.StatusConflict).JSON(
+			helper.ErrorResponse(ErrInvalidCouponStatus.Error(), nil),
+		)
+	case errors.Is(err, ErrConflict), errors.Is(err, repository.ErrConflict):
+		return c.Status(fiber.StatusConflict).JSON(
+			helper.ErrorResponse("NIK penerima atau kode kupon sudah terdaftar", nil),
+		)
+	case errors.Is(err, ErrForeignKeyViolation), errors.Is(err, repository.ErrForeignKeyViolation):
+		return c.Status(fiber.StatusConflict).JSON(
+			helper.ErrorResponse("Referensi data hewan atau koordinator tidak valid", nil),
+		)
+	case errors.Is(err, repository.ErrConstraintViolation):
+		return c.Status(fiber.StatusBadRequest).JSON(
+			helper.ErrorResponse("Data distribusi tidak memenuhi aturan integritas database", nil),
+		)
+	default:
+		return c.Status(fiber.StatusInternalServerError).JSON(
+			helper.ErrorResponse("Terjadi kesalahan internal pada server", nil),
+		)
 	}
 }
 
