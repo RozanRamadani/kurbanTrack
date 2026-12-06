@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -207,6 +208,16 @@ func (m *mockDistributionRepoForHTTP) FindAll(ctx context.Context) ([]model.Dist
 	return list, nil
 }
 
+func (m *mockDistributionRepoForHTTP) FindAllByRegionRT(ctx context.Context, regionRT string) ([]model.Distribution, error) {
+	list := make([]model.Distribution, 0)
+	for _, d := range m.distributions {
+		if strings.TrimSpace(d.RecipientRT) == strings.TrimSpace(regionRT) {
+			list = append(list, *d)
+		}
+	}
+	return list, nil
+}
+
 func (m *mockDistributionRepoForHTTP) UpdateStatus(ctx context.Context, id int, status string, redeemedAt *time.Time) error {
 	d, ok := m.distributions[id]
 	if !ok {
@@ -237,9 +248,15 @@ func (m *mockDistributionRepoForHTTP) AllocateCouponTx(ctx context.Context, dist
 	return nil
 }
 
-func (m *mockDistributionRepoForHTTP) RedeemCouponTx(ctx context.Context, couponCode string, actorID int, note string) (*model.Distribution, error) {
+func (m *mockDistributionRepoForHTTP) RedeemCouponTx(ctx context.Context, couponCode string, actorID int, regionRT string, note string) (*model.Distribution, error) {
+	if strings.TrimSpace(regionRT) == "" {
+		return nil, repository.ErrForbiddenRegion
+	}
 	for _, d := range m.distributions {
 		if d.CouponCode == couponCode {
+			if strings.TrimSpace(d.RecipientRT) != strings.TrimSpace(regionRT) {
+				return nil, repository.ErrForbiddenRegion
+			}
 			if d.Status != model.DistributionStatusAllocated {
 				return nil, repository.ErrInvalidStatusTransition
 			}
@@ -252,9 +269,15 @@ func (m *mockDistributionRepoForHTTP) RedeemCouponTx(ctx context.Context, coupon
 	return nil, repository.ErrNotFound
 }
 
-func (m *mockDistributionRepoForHTTP) CancelCouponTx(ctx context.Context, couponCode string, actorID int, note string) (*model.Distribution, error) {
+func (m *mockDistributionRepoForHTTP) CancelCouponTx(ctx context.Context, couponCode string, actorID int, regionRT string, note string) (*model.Distribution, error) {
+	if strings.TrimSpace(regionRT) == "" {
+		return nil, repository.ErrForbiddenRegion
+	}
 	for _, d := range m.distributions {
 		if d.CouponCode == couponCode {
+			if strings.TrimSpace(d.RecipientRT) != strings.TrimSpace(regionRT) {
+				return nil, repository.ErrForbiddenRegion
+			}
 			if d.Status != model.DistributionStatusAllocated {
 				return nil, repository.ErrInvalidStatusTransition
 			}
@@ -329,8 +352,13 @@ func setupTestAppWithDist() (*fiber.App, *mockAnimalRepoForHTTP, *mockDistributi
 
 func generateTestToken(t *testing.T, role string) string {
 	t.Helper()
+	return generateTestTokenWithRegion(t, role, nil)
+}
+
+func generateTestTokenWithRegion(t *testing.T, role string, regionRT *string) string {
+	t.Helper()
 	_ = os.Setenv("JWT_SECRET", "test-secret-key-for-route-tests")
-	token, err := helper.GenerateToken(1, "tester@kurbantrack.local", role, nil)
+	token, err := helper.GenerateToken(1, "tester@kurbantrack.local", role, regionRT)
 	if err != nil {
 		t.Fatalf("Gagal generate test token untuk role %s: %v", role, err)
 	}
@@ -835,7 +863,8 @@ func TestHTTP_DeleteAnimal_NotFound(t *testing.T) {
 
 func TestHTTP_Distribution_Create_Scaffold(t *testing.T) {
 	app, _ := setupTestApp()
-	token := generateTestToken(t, model.RoleKoordinatorWilayah)
+	region := "RT01"
+	token := generateTestTokenWithRegion(t, model.RoleKoordinatorWilayah, &region)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/distributions", bytes.NewReader([]byte("{}")))
 	req.Header.Set("Content-Type", "application/json")
@@ -853,7 +882,8 @@ func TestHTTP_Distribution_Create_Scaffold(t *testing.T) {
 
 func TestHTTP_Distribution_FindAll_Scaffold(t *testing.T) {
 	app, _ := setupTestApp()
-	token := generateTestToken(t, model.RolePanitiaDistribusi)
+	region := "RT01"
+	token := generateTestTokenWithRegion(t, model.RolePanitiaDistribusi, &region)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/distributions", nil)
 	req.Header.Set("Authorization", "Bearer "+token)
@@ -870,7 +900,8 @@ func TestHTTP_Distribution_FindAll_Scaffold(t *testing.T) {
 
 func TestHTTP_Distribution_Redeem_Scaffold(t *testing.T) {
 	app, _ := setupTestApp()
-	token := generateTestToken(t, model.RolePanitiaDistribusi)
+	region := "RT01"
+	token := generateTestTokenWithRegion(t, model.RolePanitiaDistribusi, &region)
 
 	req := httptest.NewRequest(http.MethodPatch, "/api/v1/distributions/CPN-123/redeem", nil)
 	req.Header.Set("Authorization", "Bearer "+token)
@@ -887,7 +918,8 @@ func TestHTTP_Distribution_Redeem_Scaffold(t *testing.T) {
 
 func TestHTTP_Distribution_Cancel_Scaffold(t *testing.T) {
 	app, _ := setupTestApp()
-	token := generateTestToken(t, model.RoleKoordinatorWilayah)
+	region := "RT01"
+	token := generateTestTokenWithRegion(t, model.RoleKoordinatorWilayah, &region)
 
 	req := httptest.NewRequest(http.MethodPatch, "/api/v1/distributions/CPN-123/cancel", nil)
 	req.Header.Set("Authorization", "Bearer "+token)
