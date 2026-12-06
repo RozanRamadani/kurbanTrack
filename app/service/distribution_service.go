@@ -158,23 +158,18 @@ func (s *distributionService) Create(c *fiber.Ctx) error {
 	)
 }
 
-// FindAll menangani endpoint GET /api/v1/distributions.
 func (s *distributionService) FindAll(c *fiber.Ctx) error {
 	dists, err := s.repo.FindAll(c.Context())
 	if err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(
-			helper.ErrorResponse("Terjadi kesalahan internal pada server", nil),
-		)
+		return handleDistributionError(c, err, "")
+	}
+	if dists == nil {
+		dists = make([]model.Distribution, 0)
 	}
 
-	return c.Status(fiber.StatusOK).JSON(helper.Response{
-		Success: true,
-		Message: "Daftar distribusi berhasil diambil (scaffold)",
-		Data: fiber.Map{
-			"distributions": dists,
-			"status":        "scaffold_only",
-		},
-	})
+	return c.Status(fiber.StatusOK).JSON(
+		helper.SuccessResponse("Daftar distribusi berhasil diambil", dists),
+	)
 }
 
 // Redeem menangani endpoint PATCH /api/v1/distributions/:code/redeem (scaffold only).
