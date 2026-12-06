@@ -833,11 +833,32 @@ func TestHTTP_DeleteAnimal_NotFound(t *testing.T) {
 // TEST CASES: DISTRIBUTIONS (DENGAN AUTH & RBAC)
 // ----------------------------------------------------------------------------
 
-func TestHTTP_Distribution_Create_Scaffold(t *testing.T) {
-	app, _ := setupTestApp()
-	token := generateTestToken(t, model.RoleKoordinatorWilayah)
+func TestHTTP_Distribution_Create_UsesActorIDFromJWT(t *testing.T) {
+	app, animalRepo, _ := setupTestAppWithDist()
+	token := generateTestToken(t, model.RoleKoordinatorWilayah) // user_id = 1
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/distributions", bytes.NewReader([]byte("{}")))
+	animalRepo.animals[1] = &model.Animal{
+		ID:                1,
+		Code:              "SP-SL-01",
+		Species:           model.SpeciesSapi,
+		SohibulName:       "Pak Ahmad",
+		WeightKg:          320,
+		EstimatedPackages: 50,
+		AllocatedPackages: 0,
+		Status:            model.AnimalStatusSlaughtered,
+	}
+
+	// Kirim coordinator_id=999 di body; service harus tetap memakai actor_id=1 dari JWT
+	payload := map[string]any{
+		"animal_id":      1,
+		"coordinator_id": 999,
+		"recipient_nik":  "3578010101900001",
+		"recipient_name": "Budi Santoso",
+		"recipient_rt":   "02",
+	}
+	body, _ := json.Marshal(payload)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/distributions", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
 
@@ -846,13 +867,27 @@ func TestHTTP_Distribution_Create_Scaffold(t *testing.T) {
 		t.Fatalf("Gagal request: %v", err)
 	}
 
-	if resp.StatusCode != http.StatusNotImplemented {
-		t.Errorf("Ekspektasi status 501 Not Implemented untuk scaffold POST distributions, didapat %d", resp.StatusCode)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("Ekspektasi status 201 Created untuk POST distributions, didapat %d", resp.StatusCode)
+	}
+
+	var res struct {
+		Success bool `json:"success"`
+		Data    struct {
+			ActorID      int                `json:"actor_id"`
+			Distribution model.Distribution `json:"distribution"`
+		} `json:"data"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&res)
+
+	if res.Data.ActorID != 1 || res.Data.Distribution.CoordinatorID != 1 {
+		t.Errorf("Ekspektasi actor_id & coordinator_id 1 dari JWT, didapat actor_id=%d coordinator_id=%d",
+			res.Data.ActorID, res.Data.Distribution.CoordinatorID)
 	}
 }
 
-func TestHTTP_Distribution_FindAll_Scaffold(t *testing.T) {
-	app, _ := setupTestApp()
+func TestHTTP_Distribution_FindAll_Success(t *testing.T) {
+	app, _, _ := setupTestAppWithDist()
 	token := generateTestToken(t, model.RolePanitiaDistribusi)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/distributions", nil)
@@ -864,13 +899,24 @@ func TestHTTP_Distribution_FindAll_Scaffold(t *testing.T) {
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		t.Errorf("Ekspektasi status 200 OK untuk scaffold GET distributions, didapat %d", resp.StatusCode)
+		t.Errorf("Ekspektasi status 200 OK untuk GET distributions, didapat %d", resp.StatusCode)
 	}
 }
 
-func TestHTTP_Distribution_Redeem_Scaffold(t *testing.T) {
-	app, _ := setupTestApp()
+func TestHTTP_Distribution_Redeem_Success(t *testing.T) {
+	app, _, distRepo := setupTestAppWithDist()
 	token := generateTestToken(t, model.RolePanitiaDistribusi)
+
+	distRepo.distributions[1] = &model.Distribution{
+		ID:            1,
+		CouponCode:    "CPN-123",
+		AnimalID:      1,
+		CoordinatorID: 1,
+		RecipientNIK:  "3578010101900001",
+		RecipientName: "Budi Santoso",
+		RecipientRT:   "02",
+		Status:        model.DistributionStatusAllocated,
+	}
 
 	req := httptest.NewRequest(http.MethodPatch, "/api/v1/distributions/CPN-123/redeem", nil)
 	req.Header.Set("Authorization", "Bearer "+token)
@@ -880,14 +926,25 @@ func TestHTTP_Distribution_Redeem_Scaffold(t *testing.T) {
 		t.Fatalf("Gagal request: %v", err)
 	}
 
-	if resp.StatusCode != http.StatusNotImplemented {
-		t.Errorf("Ekspektasi status 501 Not Implemented untuk scaffold PATCH redeem, didapat %d", resp.StatusCode)
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("Ekspektasi status 200 OK untuk PATCH redeem, didapat %d", resp.StatusCode)
 	}
 }
 
-func TestHTTP_Distribution_Cancel_Scaffold(t *testing.T) {
-	app, _ := setupTestApp()
+func TestHTTP_Distribution_Cancel_Success(t *testing.T) {
+	app, _, distRepo := setupTestAppWithDist()
 	token := generateTestToken(t, model.RoleKoordinatorWilayah)
+
+	distRepo.distributions[1] = &model.Distribution{
+		ID:            1,
+		CouponCode:    "CPN-123",
+		AnimalID:      1,
+		CoordinatorID: 1,
+		RecipientNIK:  "3578010101900001",
+		RecipientName: "Budi Santoso",
+		RecipientRT:   "02",
+		Status:        model.DistributionStatusAllocated,
+	}
 
 	req := httptest.NewRequest(http.MethodPatch, "/api/v1/distributions/CPN-123/cancel", nil)
 	req.Header.Set("Authorization", "Bearer "+token)
@@ -897,7 +954,7 @@ func TestHTTP_Distribution_Cancel_Scaffold(t *testing.T) {
 		t.Fatalf("Gagal request: %v", err)
 	}
 
-	if resp.StatusCode != http.StatusNotImplemented {
-		t.Errorf("Ekspektasi status 501 Not Implemented untuk scaffold PATCH cancel, didapat %d", resp.StatusCode)
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("Ekspektasi status 200 OK untuk PATCH cancel, didapat %d", resp.StatusCode)
 	}
 }
