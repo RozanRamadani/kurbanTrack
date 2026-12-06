@@ -20,4 +20,7 @@ var (
 
 	// ErrInvalidStatusTransition dikembalikan ketika perubahan status kupon tidak valid.
 	ErrInvalidStatusTransition = errors.New("invalid distribution status transition")
+
+	// ErrAnimalNotSlaughtered dikembalikan ketika hewan qurban belum berstatus slaughtered.
+	ErrAnimalNotSlaughtered = errors.New("hewan qurban belum berstatus slaughtered")
 )
