@@ -216,7 +216,7 @@ Aturan status kupon:
 - Redeem hanya diperbolehkan dari status `allocated`.
 - Cancel hanya diperbolehkan dari status `allocated` dan mengembalikan kuota hewan secara atomik.
 - Setiap perubahan status dicatat di `distribution_logs` dalam transaksi yang sama.
-- NIK disamarkan pada response distribusi; akses admin tetap mengikuti response contract aplikasi yang berlaku.
+- NIK penerima disamarkan pada response distribusi untuk seluruh role.
 
 ### Format Response
 
