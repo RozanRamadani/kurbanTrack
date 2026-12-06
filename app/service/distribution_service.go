@@ -18,6 +18,7 @@ type DistributionService interface {
 	FindAll(c *fiber.Ctx) error
 	Redeem(c *fiber.Ctx) error
 	Cancel(c *fiber.Ctx) error
+	GetLogs(c *fiber.Ctx) error
 }
 
 type distributionService struct {
@@ -344,5 +345,49 @@ func (s *distributionService) Cancel(c *fiber.Ctx) error {
 
 	return c.Status(fiber.StatusOK).JSON(
 		helper.SuccessResponse("Kupon distribusi berhasil dibatalkan", toDistributionResponse(updated)),
+	)
+}
+
+// GetLogs menangani endpoint GET /api/v1/distributions/:code/logs.
+func (s *distributionService) GetLogs(c *fiber.Ctx) error {
+	auth, err := authContextFromFiber(c)
+	if err != nil {
+		return handleDistributionError(c, err, "")
+	}
+	if err := requireRole(auth, model.RoleAdmin, model.RoleKoordinatorWilayah, model.RolePanitiaDistribusi); err != nil {
+		return handleDistributionError(c, err, "")
+	}
+
+	code := strings.TrimSpace(c.Params("code"))
+	if err := ValidateCouponCode(code); err != nil {
+		return handleDistributionError(c, err, "")
+	}
+
+	dist, err := s.repo.FindByCouponCode(c.Context(), code)
+	if err != nil {
+		return handleDistributionError(c, err, "Data kupon distribusi tidak ditemukan")
+	}
+
+	if auth.role != model.RoleAdmin {
+		regionRT, regionErr := requireRegion(auth)
+		if regionErr != nil {
+			return handleDistributionError(c, regionErr, "")
+		}
+		if strings.TrimSpace(dist.RecipientRT) != regionRT {
+			return handleDistributionError(c, repository.ErrForbiddenRegion, "")
+		}
+	}
+
+	logs, err := s.logRepo.FindByDistributionID(c.Context(), dist.ID)
+	if err != nil {
+		return handleDistributionError(c, err, "")
+	}
+
+	return c.Status(fiber.StatusOK).JSON(
+		helper.SuccessResponse("Riwayat log distribusi berhasil diambil", fiber.Map{
+			"coupon_code":     dist.CouponCode,
+			"distribution_id": dist.ID,
+			"logs":            logs,
+		}),
 	)
 }
