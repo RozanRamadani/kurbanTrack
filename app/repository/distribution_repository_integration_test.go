@@ -336,7 +336,7 @@ func TestDistributionRepository_Integration(t *testing.T) {
 	t.Run("RedeemCouponTx mengubah status ke redeemed dan menolak double redeem", func(t *testing.T) {
 		cleanupTables(t, pool)
 		coordID := seedTestUser(t, pool, "koor4@kurbantrack.test", "koordinator_wilayah", "RT04")
-		panitiaID := seedTestUser(t, pool, "panitia4@kurbantrack.test", "panitia_lapangan", "RT04")
+		panitiaID := seedTestUser(t, pool, "panitia4@kurbantrack.test", "panitia_distribusi", "RT04")
 		animalID := seedTestAnimal(t, pool, "SAPI-004", "slaughtered", 5)
 
 		dist := &model.Distribution{
@@ -483,7 +483,7 @@ func TestDistributionRepository_Concurrency(t *testing.T) {
 	t.Run("Concurrent RedeemCouponTx dan CancelCouponTx hanya mengizinkan satu pemenang", func(t *testing.T) {
 		cleanupTables(t, pool)
 		coordID := seedTestUser(t, pool, "koor-race@kurbantrack.test", "koordinator_wilayah", "RT01")
-		panitiaID := seedTestUser(t, pool, "panitia-race@kurbantrack.test", "panitia_lapangan", "RT01")
+		panitiaID := seedTestUser(t, pool, "panitia-race@kurbantrack.test", "panitia_distribusi", "RT01")
 		animalID := seedTestAnimal(t, pool, "SAPI-CONC-02", "slaughtered", 5)
 
 		dist := &model.Distribution{
