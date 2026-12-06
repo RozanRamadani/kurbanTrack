@@ -16,12 +16,23 @@ type DistributionService interface {
 }
 
 type distributionService struct {
-	repo repository.DistributionRepository
+	repo       repository.DistributionRepository
+	animalRepo repository.AnimalRepository
+	logRepo    repository.DistributionLogRepository
 }
 
-// NewDistributionService menginisialisasi DistributionService dengan dependency injection DistributionRepository.
-func NewDistributionService(repo repository.DistributionRepository) DistributionService {
-	return &distributionService{repo: repo}
+// NewDistributionService menginisialisasi DistributionService dengan dependency injection
+// DistributionRepository, AnimalRepository, dan DistributionLogRepository.
+func NewDistributionService(
+	repo repository.DistributionRepository,
+	animalRepo repository.AnimalRepository,
+	logRepo repository.DistributionLogRepository,
+) DistributionService {
+	return &distributionService{
+		repo:       repo,
+		animalRepo: animalRepo,
+		logRepo:    logRepo,
+	}
 }
 
 // Create menangani endpoint POST /api/v1/distributions (scaffold only).
