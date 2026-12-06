@@ -234,6 +234,9 @@ func (m *mockDistributionRepo) CancelCouponTx(ctx context.Context, couponCode st
 
 type mockDistributionLogRepo struct {
 	createCalls int
+	findCalls   int
+	logsByDist  map[int][]model.DistributionLog
+	findErr     error
 }
 
 func (m *mockDistributionLogRepo) Create(ctx context.Context, log *model.DistributionLog) error {
@@ -242,7 +245,20 @@ func (m *mockDistributionLogRepo) Create(ctx context.Context, log *model.Distrib
 }
 
 func (m *mockDistributionLogRepo) FindByDistributionID(ctx context.Context, distributionID int) ([]model.DistributionLog, error) {
-	return make([]model.DistributionLog, 0), nil
+	m.findCalls++
+	if m.findErr != nil {
+		return nil, m.findErr
+	}
+	if m.logsByDist == nil {
+		return make([]model.DistributionLog, 0), nil
+	}
+	list, ok := m.logsByDist[distributionID]
+	if !ok {
+		return make([]model.DistributionLog, 0), nil
+	}
+	copied := make([]model.DistributionLog, len(list))
+	copy(copied, list)
+	return copied, nil
 }
 
 var (
@@ -257,7 +273,9 @@ func strPtr(s string) *string {
 func setupDistributionApp(actorID int, role string, regionRT *string) (*fiber.App, *mockDistributionRepo, *mockAnimalRepo, *mockDistributionLogRepo) {
 	animalRepo := newMockAnimalRepo()
 	distRepo := newMockDistributionRepo(animalRepo)
-	logRepo := &mockDistributionLogRepo{}
+	logRepo := &mockDistributionLogRepo{
+		logsByDist: make(map[int][]model.DistributionLog),
+	}
 	svc := service.NewDistributionService(distRepo, animalRepo, logRepo)
 
 	app := fiber.New()
@@ -278,6 +296,8 @@ func setupDistributionApp(actorID int, role string, regionRT *string) (*fiber.Ap
 	app.Patch("/api/v1/distributions/redeem-empty", svc.Redeem)
 	app.Patch("/api/v1/distributions/:code/cancel", svc.Cancel)
 	app.Patch("/api/v1/distributions/cancel-empty", svc.Cancel)
+	app.Get("/api/v1/distributions/:code/logs", svc.GetLogs)
+	app.Get("/api/v1/distributions/logs-empty", svc.GetLogs)
 
 	return app, distRepo, animalRepo, logRepo
 }
@@ -980,4 +1000,196 @@ func TestDistributionService_Cancel_ValidationNotFoundAndErrors(t *testing.T) {
 	if errResp.Success {
 		t.Error("ekspektasi success false pada error response")
 	}
+}
+
+func seedTestDistributionLogs(logRepo *mockDistributionLogRepo, distributionID int) {
+	fromAllocated := model.DistributionStatusAllocated
+	noteAllocate := "Alokasi kupon awal"
+	noteRedeem := "Penukaran kupon selesai"
+	logRepo.logsByDist[distributionID] = []model.DistributionLog{
+		{
+			ID:             1,
+			DistributionID: distributionID,
+			ActorID:        3,
+			FromStatus:     nil,
+			ToStatus:       model.DistributionStatusAllocated,
+			Note:           &noteAllocate,
+			CreatedAt:      time.Now().UTC(),
+		},
+		{
+			ID:             2,
+			DistributionID: distributionID,
+			ActorID:        5,
+			FromStatus:     &fromAllocated,
+			ToStatus:       model.DistributionStatusRedeemed,
+			Note:           &noteRedeem,
+			CreatedAt:      time.Now().UTC(),
+		},
+	}
+}
+
+func TestDistributionService_GetLogs_AdminSuccessAllRegions(t *testing.T) {
+	app, distRepo, animalRepo, logRepo := setupDistributionApp(1, model.RoleAdmin, nil)
+	animal := seedTestAnimal(animalRepo, model.AnimalStatusSlaughtered, 10, 2)
+	d1 := seedTestDistribution(distRepo, animal.ID, "KBN-LOG-01", "1234567890123456", "RT 01", model.DistributionStatusAllocated)
+	d2 := seedTestDistribution(distRepo, animal.ID, "KBN-LOG-02", "1234567890123457", "RT 02", model.DistributionStatusRedeemed)
+	seedTestDistributionLogs(logRepo, d1.ID)
+	seedTestDistributionLogs(logRepo, d2.ID)
+
+	resp := doJSONRequest(t, app, http.MethodGet, "/api/v1/distributions/KBN-LOG-02/logs", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("admin akses lintas RT: ekspektasi 200, didapat %d", resp.StatusCode)
+	}
+	if logRepo.findCalls != 1 {
+		t.Errorf("ekspektasi findCalls=1, didapat %d", logRepo.findCalls)
+	}
+
+	var parsed struct {
+		Success bool   `json:"success"`
+		Message string `json:"message"`
+		Data    struct {
+			CouponCode     string                  `json:"coupon_code"`
+			DistributionID int                     `json:"distribution_id"`
+			Logs           []model.DistributionLog `json:"logs"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+		t.Fatalf("gagal decode response GetLogs: %v", err)
+	}
+	if !parsed.Success {
+		t.Error("ekspektasi success=true")
+	}
+	if parsed.Data.CouponCode != "KBN-LOG-02" || parsed.Data.DistributionID != d2.ID {
+		t.Errorf("metadata coupon_code/distribution_id tidak sesuai: %+v", parsed.Data)
+	}
+	if len(parsed.Data.Logs) != 2 {
+		t.Fatalf("ekspektasi 2 log, didapat %d", len(parsed.Data.Logs))
+	}
+	if parsed.Data.Logs[0].ToStatus != model.DistributionStatusAllocated || parsed.Data.Logs[1].ToStatus != model.DistributionStatusRedeemed {
+		t.Errorf("urutan/isi status log tidak sesuai: %+v", parsed.Data.Logs)
+	}
+}
+
+func TestDistributionService_GetLogs_RegionRolesOwnRegionSuccess(t *testing.T) {
+	roles := []struct {
+		name    string
+		actorID int
+		role    string
+	}{
+		{name: "koordinator wilayah own RT", actorID: 3, role: model.RoleKoordinatorWilayah},
+		{name: "panitia distribusi own RT", actorID: 5, role: model.RolePanitiaDistribusi},
+	}
+
+	for _, tc := range roles {
+		t.Run(tc.name, func(t *testing.T) {
+			app, distRepo, animalRepo, logRepo := setupDistributionApp(tc.actorID, tc.role, strPtr("RT 01"))
+			animal := seedTestAnimal(animalRepo, model.AnimalStatusSlaughtered, 10, 1)
+			d := seedTestDistribution(distRepo, animal.ID, "KBN-OWN-01", "1234567890123456", "RT 01", model.DistributionStatusRedeemed)
+			seedTestDistributionLogs(logRepo, d.ID)
+
+			resp := doJSONRequest(t, app, http.MethodGet, "/api/v1/distributions/KBN-OWN-01/logs", nil)
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("%s: ekspektasi 200, didapat %d", tc.name, resp.StatusCode)
+			}
+			if logRepo.findCalls != 1 {
+				t.Errorf("%s: ekspektasi findCalls=1, didapat %d", tc.name, logRepo.findCalls)
+			}
+
+			var parsed struct {
+				Success bool `json:"success"`
+				Data    struct {
+					CouponCode     string                  `json:"coupon_code"`
+					DistributionID int                     `json:"distribution_id"`
+					Logs           []model.DistributionLog `json:"logs"`
+				} `json:"data"`
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+				t.Fatalf("gagal decode response: %v", err)
+			}
+			if len(parsed.Data.Logs) != 2 || parsed.Data.DistributionID != d.ID {
+				t.Errorf("%s: payload log tidak sesuai: %+v", tc.name, parsed.Data)
+			}
+		})
+	}
+}
+
+func TestDistributionService_GetLogs_AuthorizationAndRegionScoping(t *testing.T) {
+	cases := []struct {
+		name       string
+		actorID    int
+		role       string
+		regionRT   *string
+		wantStatus int
+	}{
+		{name: "unauthenticated missing actor", actorID: 0, role: model.RolePanitiaDistribusi, regionRT: strPtr("RT 01"), wantStatus: http.StatusUnauthorized},
+		{name: "invalid role", actorID: 9, role: "guest", regionRT: strPtr("RT 01"), wantStatus: http.StatusUnauthorized},
+		{name: "koordinator missing region nil", actorID: 3, role: model.RoleKoordinatorWilayah, regionRT: nil, wantStatus: http.StatusForbidden},
+		{name: "panitia whitespace region", actorID: 5, role: model.RolePanitiaDistribusi, regionRT: strPtr("   "), wantStatus: http.StatusForbidden},
+		{name: "koordinator cross region denied", actorID: 3, role: model.RoleKoordinatorWilayah, regionRT: strPtr("RT 01"), wantStatus: http.StatusForbidden},
+		{name: "panitia cross region denied", actorID: 5, role: model.RolePanitiaDistribusi, regionRT: strPtr("RT 01"), wantStatus: http.StatusForbidden},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			app, distRepo, animalRepo, logRepo := setupDistributionApp(tc.actorID, tc.role, tc.regionRT)
+			animal := seedTestAnimal(animalRepo, model.AnimalStatusSlaughtered, 10, 1)
+			d := seedTestDistribution(distRepo, animal.ID, "KBN-RT02-01", "1234567890123456", "RT 02", model.DistributionStatusAllocated)
+			seedTestDistributionLogs(logRepo, d.ID)
+
+			resp := doJSONRequest(t, app, http.MethodGet, "/api/v1/distributions/KBN-RT02-01/logs", nil)
+			if resp.StatusCode != tc.wantStatus {
+				t.Errorf("%s: ekspektasi %d, didapat %d", tc.name, tc.wantStatus, resp.StatusCode)
+			}
+			if logRepo.findCalls != 0 {
+				t.Errorf("%s: logRepo.FindByDistributionID tidak boleh dipanggil saat ditolak, didapat %d", tc.name, logRepo.findCalls)
+			}
+		})
+	}
+}
+
+func TestDistributionService_GetLogs_ValidationNotFoundAndRepoErrors(t *testing.T) {
+	t.Run("validation and not found", func(t *testing.T) {
+		app, _, _, logRepo := setupDistributionApp(1, model.RoleAdmin, nil)
+
+		if resp := doJSONRequest(t, app, http.MethodGet, "/api/v1/distributions/logs-empty", nil); resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("kode kosong: ekspektasi 400, didapat %d", resp.StatusCode)
+		}
+		if resp := doJSONRequest(t, app, http.MethodGet, "/api/v1/distributions/"+strings.Repeat("C", 31)+"/logs", nil); resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("kode > 30: ekspektasi 400, didapat %d", resp.StatusCode)
+		}
+		if resp := doJSONRequest(t, app, http.MethodGet, "/api/v1/distributions/KBN-4040/logs", nil); resp.StatusCode != http.StatusNotFound {
+			t.Errorf("kupon tidak ditemukan: ekspektasi 404, didapat %d", resp.StatusCode)
+		}
+		if logRepo.findCalls != 0 {
+			t.Errorf("ekspektasi logRepo.findCalls=0 saat gagal validasi/not found, didapat %d", logRepo.findCalls)
+		}
+	})
+
+	t.Run("distribution repo find error returns 500", func(t *testing.T) {
+		app, distRepo, _, logRepo := setupDistributionApp(1, model.RoleAdmin, nil)
+		distRepo.findErr = errors.New("db find distribution failure")
+
+		resp := doJSONRequest(t, app, http.MethodGet, "/api/v1/distributions/KBN-ERR-01/logs", nil)
+		if resp.StatusCode != http.StatusInternalServerError {
+			t.Errorf("distRepo error: ekspektasi 500, didapat %d", resp.StatusCode)
+		}
+		if logRepo.findCalls != 0 {
+			t.Errorf("logRepo tidak boleh dipanggil jika FindByCouponCode gagal, didapat %d", logRepo.findCalls)
+		}
+	})
+
+	t.Run("log repo find error returns 500", func(t *testing.T) {
+		app, distRepo, animalRepo, logRepo := setupDistributionApp(1, model.RoleAdmin, nil)
+		animal := seedTestAnimal(animalRepo, model.AnimalStatusSlaughtered, 10, 1)
+		seedTestDistribution(distRepo, animal.ID, "KBN-LOG-ERR", "1234567890123456", "RT 01", model.DistributionStatusAllocated)
+		logRepo.findErr = errors.New("db find logs failure")
+
+		resp := doJSONRequest(t, app, http.MethodGet, "/api/v1/distributions/KBN-LOG-ERR/logs", nil)
+		if resp.StatusCode != http.StatusInternalServerError {
+			t.Errorf("logRepo error: ekspektasi 500, didapat %d", resp.StatusCode)
+		}
+		if logRepo.findCalls != 1 {
+			t.Errorf("ekspektasi logRepo.findCalls=1, didapat %d", logRepo.findCalls)
+		}
+	})
 }

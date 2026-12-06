@@ -1,11 +1,17 @@
 package service_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
+	"github.com/gofiber/fiber/v2"
 	"kurbantrack-backend/app/model"
 	"kurbantrack-backend/app/repository"
 	"kurbantrack-backend/app/service"
@@ -572,5 +578,200 @@ func TestAnimalRules_Weight_PrecisionAudit(t *testing.T) {
 		if !tc.wantErr && err != nil {
 			t.Errorf("Bobot %f seharusnya valid, namun gagal: %v", tc.weight, err)
 		}
+	}
+}
+
+func TestAnimalService_Update_RevertToRegistered_BlockedByActiveAllocations(t *testing.T) {
+	repo := newMockAnimalRepo()
+	svc := service.NewAnimalService(repo)
+	ctx := context.Background()
+
+	created, err := svc.CreateAnimal(ctx, &model.AnimalCreateRequest{
+		Code:              "SP-REV-1",
+		Species:           model.SpeciesSapi,
+		SohibulName:       "Haji Hasan",
+		WeightKg:          350.0,
+		EstimatedPackages: 80,
+	})
+	if err != nil {
+		t.Fatalf("Gagal membuat hewan awal: %v", err)
+	}
+
+	// Ubah ke slaughtered terlebih dahulu (belum ada alokasi)
+	_, err = svc.UpdateAnimal(ctx, created.ID, &model.AnimalUpdateRequest{
+		Code:              "SP-REV-1",
+		Species:           model.SpeciesSapi,
+		SohibulName:       "Haji Hasan",
+		WeightKg:          350.0,
+		EstimatedPackages: 80,
+		Status:            model.AnimalStatusSlaughtered,
+	})
+	if err != nil {
+		t.Fatalf("Gagal mengubah status ke slaughtered: %v", err)
+	}
+
+	// Simulasikan ada 3 alokasi aktif pada tabel distributions
+	repo.activeAllocations[created.ID] = 3
+
+	_, err = svc.UpdateAnimal(ctx, created.ID, &model.AnimalUpdateRequest{
+		Code:              "SP-REV-1",
+		Species:           model.SpeciesSapi,
+		SohibulName:       "Haji Hasan",
+		WeightKg:          350.0,
+		EstimatedPackages: 80,
+		Status:            model.AnimalStatusRegistered,
+	})
+	if err == nil {
+		t.Fatal("Ekspektasi error saat mengembalikan status ke 'registered' ketika activeAllocations > 0")
+	}
+
+	var valErr *service.ValidationError
+	if !errors.As(err, &valErr) || valErr.Field != "status" {
+		t.Errorf("Ekspektasi ValidationError pada field 'status', didapat: %v", err)
+	}
+}
+
+func TestAnimalService_Update_RevertToRegistered_BlockedByCurrentAllocated(t *testing.T) {
+	repo := newMockAnimalRepo()
+	svc := service.NewAnimalService(repo)
+	ctx := context.Background()
+
+	created, err := svc.CreateAnimal(ctx, &model.AnimalCreateRequest{
+		Code:              "SP-REV-2",
+		Species:           model.SpeciesSapi,
+		SohibulName:       "Haji Karim",
+		WeightKg:          320.0,
+		EstimatedPackages: 60,
+	})
+	if err != nil {
+		t.Fatalf("Gagal membuat hewan awal: %v", err)
+	}
+
+	repo.animals[created.ID].Status = model.AnimalStatusSlaughtered
+	repo.animals[created.ID].AllocatedPackages = 2
+	repo.activeAllocations[created.ID] = 0
+
+	_, err = svc.UpdateAnimal(ctx, created.ID, &model.AnimalUpdateRequest{
+		Code:              "SP-REV-2",
+		Species:           model.SpeciesSapi,
+		SohibulName:       "Haji Karim",
+		WeightKg:          320.0,
+		EstimatedPackages: 60,
+		Status:            model.AnimalStatusRegistered,
+	})
+	if err == nil {
+		t.Fatal("Ekspektasi error saat mengembalikan status ke 'registered' ketika AllocatedPackages > 0")
+	}
+
+	var valErr *service.ValidationError
+	if !errors.As(err, &valErr) || valErr.Field != "status" {
+		t.Errorf("Ekspektasi ValidationError pada field 'status', didapat: %v", err)
+	}
+}
+
+func TestAnimalService_Update_ValidTransitionsWithAndWithoutAllocations(t *testing.T) {
+	repo := newMockAnimalRepo()
+	svc := service.NewAnimalService(repo)
+	ctx := context.Background()
+
+	created, err := svc.CreateAnimal(ctx, &model.AnimalCreateRequest{
+		Code:              "KB-TR-1",
+		Species:           model.SpeciesKambing,
+		SohibulName:       "Ustadz Yusuf",
+		WeightKg:          45.0,
+		EstimatedPackages: 25,
+	})
+	if err != nil {
+		t.Fatalf("Gagal membuat hewan awal: %v", err)
+	}
+
+	// 1. Transisi registered -> slaughtered tanpa alokasi
+	updated, err := svc.UpdateAnimal(ctx, created.ID, &model.AnimalUpdateRequest{
+		Code:              "KB-TR-1",
+		Species:           model.SpeciesKambing,
+		SohibulName:       "Ustadz Yusuf",
+		WeightKg:          45.0,
+		EstimatedPackages: 25,
+		Status:            model.AnimalStatusSlaughtered,
+	})
+	if err != nil || updated.Status != model.AnimalStatusSlaughtered {
+		t.Fatalf("Ekspektasi transisi ke slaughtered berhasil, err=%v status=%v", err, updated)
+	}
+
+	// 2. Revert slaughtered -> registered tetap diizinkan bila belum ada alokasi sama sekali
+	reverted, err := svc.UpdateAnimal(ctx, created.ID, &model.AnimalUpdateRequest{
+		Code:              "KB-TR-1",
+		Species:           model.SpeciesKambing,
+		SohibulName:       "Ustadz Yusuf",
+		WeightKg:          45.0,
+		EstimatedPackages: 25,
+		Status:            model.AnimalStatusRegistered,
+	})
+	if err != nil || reverted.Status != model.AnimalStatusRegistered {
+		t.Fatalf("Ekspektasi revert ke registered berhasil saat alokasi 0, err=%v", err)
+	}
+
+	// 3. Kembalikan ke slaughtered, lalu simulasikan alokasi aktif dan lanjut ke distributed
+	repo.animals[created.ID].Status = model.AnimalStatusSlaughtered
+	repo.animals[created.ID].AllocatedPackages = 5
+	repo.activeAllocations[created.ID] = 5
+
+	distributed, err := svc.UpdateAnimal(ctx, created.ID, &model.AnimalUpdateRequest{
+		Code:              "KB-TR-1",
+		Species:           model.SpeciesKambing,
+		SohibulName:       "Ustadz Yusuf",
+		WeightKg:          45.0,
+		EstimatedPackages: 25,
+		Status:            model.AnimalStatusDistributed,
+	})
+	if err != nil {
+		t.Fatalf("Ekspektasi transisi slaughtered -> distributed saat ada alokasi tetap valid, didapat: %v", err)
+	}
+	if distributed.Status != model.AnimalStatusDistributed {
+		t.Errorf("Ekspektasi status 'distributed', didapat '%s'", distributed.Status)
+	}
+}
+
+func TestAnimalService_UpdateHTTP_RevertToRegistered_Returns400(t *testing.T) {
+	repo := newMockAnimalRepo()
+	svc := service.NewAnimalService(repo)
+	ctx := context.Background()
+
+	created, err := svc.CreateAnimal(ctx, &model.AnimalCreateRequest{
+		Code:              "SP-HTTP-1",
+		Species:           model.SpeciesSapi,
+		SohibulName:       "Haji Musa",
+		WeightKg:          400.0,
+		EstimatedPackages: 90,
+	})
+	if err != nil {
+		t.Fatalf("Gagal membuat hewan awal: %v", err)
+	}
+	repo.animals[created.ID].Status = model.AnimalStatusSlaughtered
+	repo.animals[created.ID].AllocatedPackages = 1
+	repo.activeAllocations[created.ID] = 1
+
+	app := fiber.New()
+	app.Put("/api/v1/animals/:id", svc.Update)
+
+	body, _ := json.Marshal(model.AnimalUpdateRequest{
+		Code:              "SP-HTTP-1",
+		Species:           model.SpeciesSapi,
+		SohibulName:       "Haji Musa",
+		WeightKg:          400.0,
+		EstimatedPackages: 90,
+		Status:            model.AnimalStatusRegistered,
+	})
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/animals/"+strconv.Itoa(created.ID), bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := app.Test(req, -1)
+	if err != nil {
+		t.Fatalf("app.Test gagal: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("Ekspektasi HTTP 400 Bad Request, didapat %d", resp.StatusCode)
 	}
 }
