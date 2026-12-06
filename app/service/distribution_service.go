@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"kurbantrack-backend/app/repository"
 	"kurbantrack-backend/helper"
 
@@ -13,6 +14,7 @@ type DistributionService interface {
 	FindAll(c *fiber.Ctx) error
 	Redeem(c *fiber.Ctx) error
 	Cancel(c *fiber.Ctx) error
+	GetLogs(c *fiber.Ctx) error
 }
 
 type distributionService struct {
@@ -102,6 +104,45 @@ func (s *distributionService) Cancel(c *fiber.Ctx) error {
 			"coupon_code": code,
 			"endpoint":    "PATCH /api/v1/distributions/:code/cancel",
 			"status":      "scaffold_only",
+		},
+	})
+}
+
+// GetLogs menangani endpoint GET /api/v1/distributions/:code/logs.
+func (s *distributionService) GetLogs(c *fiber.Ctx) error {
+	code := c.Params("code")
+	if code == "" {
+		return c.Status(fiber.StatusBadRequest).JSON(
+			helper.ErrorResponse("Kode kupon wajib diisi", nil),
+		)
+	}
+
+	dist, err := s.repo.FindByCouponCode(c.Context(), code)
+	if err != nil {
+		if errors.Is(err, repository.ErrNotFound) {
+			return c.Status(fiber.StatusNotFound).JSON(
+				helper.ErrorResponse("Data distribusi kupon tidak ditemukan", nil),
+			)
+		}
+		return c.Status(fiber.StatusInternalServerError).JSON(
+			helper.ErrorResponse("Terjadi kesalahan internal pada server", nil),
+		)
+	}
+
+	logs, err := s.logRepo.FindByDistributionID(c.Context(), dist.ID)
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(
+			helper.ErrorResponse("Gagal mengambil riwayat log distribusi", nil),
+		)
+	}
+
+	return c.Status(fiber.StatusOK).JSON(helper.Response{
+		Success: true,
+		Message: "Riwayat log distribusi berhasil diambil",
+		Data: fiber.Map{
+			"coupon_code":     dist.CouponCode,
+			"distribution_id": dist.ID,
+			"logs":            logs,
 		},
 	})
 }
