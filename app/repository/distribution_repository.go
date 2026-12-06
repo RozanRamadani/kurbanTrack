@@ -290,7 +290,9 @@ func (r *distributionRepository) AllocateCouponTx(ctx context.Context, dist *mod
 }
 
 func (r *distributionRepository) RedeemCouponTx(ctx context.Context, couponCode string, actorID int, note string) (*model.Distribution, error) {
-	tx, err := r.db.Begin(ctx)
+	tx, err := r.db.BeginTx(ctx, pgx.TxOptions{
+		IsoLevel: pgx.ReadCommitted,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -320,7 +322,7 @@ func (r *distributionRepository) RedeemCouponTx(ctx context.Context, couponCode 
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
 		}
-		return nil, err
+		return nil, mapPgError(err)
 	}
 
 	// Kupon hanya boleh di-redeem jika status saat ini adalah 'allocated'
@@ -328,7 +330,7 @@ func (r *distributionRepository) RedeemCouponTx(ctx context.Context, couponCode 
 		return nil, ErrInvalidStatusTransition
 	}
 
-	// 2. Perbarui status kupon menjadi 'redeemed' beserta timestamp penebusan
+	// 2. Perbarui status kupon menjadi 'redeemed' beserta timestamp penebusan secara atomik
 	now := time.Now().UTC()
 	prevStatus := dist.Status
 	dist.Status = model.DistributionStatusRedeemed
@@ -337,10 +339,14 @@ func (r *distributionRepository) RedeemCouponTx(ctx context.Context, couponCode 
 	updateQuery := `
 		UPDATE distributions
 		SET status = $1, redeemed_at = $2
-		WHERE id = $3
+		WHERE id = $3 AND status = $4
 	`
-	if _, err := tx.Exec(ctx, updateQuery, dist.Status, dist.RedeemedAt, dist.ID); err != nil {
+	cmdTag, err := tx.Exec(ctx, updateQuery, dist.Status, dist.RedeemedAt, dist.ID, prevStatus)
+	if err != nil {
 		return nil, mapPgError(err)
+	}
+	if cmdTag.RowsAffected() == 0 {
+		return nil, ErrInvalidStatusTransition
 	}
 
 	// 3. Catat audit trail perubahan status (allocated -> redeemed)
@@ -353,14 +359,16 @@ func (r *distributionRepository) RedeemCouponTx(ctx context.Context, couponCode 
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		return nil, err
+		return nil, mapPgError(err)
 	}
 
 	return &dist, nil
 }
 
 func (r *distributionRepository) CancelCouponTx(ctx context.Context, couponCode string, actorID int, note string) (*model.Distribution, error) {
-	tx, err := r.db.Begin(ctx)
+	tx, err := r.db.BeginTx(ctx, pgx.TxOptions{
+		IsoLevel: pgx.ReadCommitted,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -390,7 +398,7 @@ func (r *distributionRepository) CancelCouponTx(ctx context.Context, couponCode 
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
 		}
-		return nil, err
+		return nil, mapPgError(err)
 	}
 
 	// Hanya kupon berstatus 'allocated' yang dapat dibatalkan
@@ -398,30 +406,34 @@ func (r *distributionRepository) CancelCouponTx(ctx context.Context, couponCode 
 		return nil, ErrInvalidStatusTransition
 	}
 
-	// 2. Ubah status kupon menjadi 'cancelled'
+	// 2. Ubah status kupon menjadi 'cancelled' secara atomik
 	prevStatus := dist.Status
 	dist.Status = model.DistributionStatusCancelled
 
 	updateDistQuery := `
 		UPDATE distributions
 		SET status = $1
-		WHERE id = $2
+		WHERE id = $2 AND status = $3
 	`
-	if _, err := tx.Exec(ctx, updateDistQuery, dist.Status, dist.ID); err != nil {
+	distCmdTag, err := tx.Exec(ctx, updateDistQuery, dist.Status, dist.ID, prevStatus)
+	if err != nil {
 		return nil, mapPgError(err)
 	}
+	if distCmdTag.RowsAffected() == 0 {
+		return nil, ErrInvalidStatusTransition
+	}
 
-	// 3. Kembalikan 1 kuota paket ke tabel animals
+	// 3. Kembalikan 1 kuota paket ke tabel animals dalam transaksi yang sama
 	releaseQuotaQuery := `
 		UPDATE animals
 		SET allocated_packages = allocated_packages - 1
 		WHERE id = $1 AND allocated_packages > 0
 	`
-	cmdTag, err := tx.Exec(ctx, releaseQuotaQuery, dist.AnimalID)
+	animalCmdTag, err := tx.Exec(ctx, releaseQuotaQuery, dist.AnimalID)
 	if err != nil {
 		return nil, mapPgError(err)
 	}
-	if cmdTag.RowsAffected() == 0 {
+	if animalCmdTag.RowsAffected() == 0 {
 		return nil, ErrConstraintViolation
 	}
 
@@ -435,7 +447,7 @@ func (r *distributionRepository) CancelCouponTx(ctx context.Context, couponCode 
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		return nil, err
+		return nil, mapPgError(err)
 	}
 
 	return &dist, nil
