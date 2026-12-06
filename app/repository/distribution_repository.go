@@ -39,12 +39,14 @@ func mapPgError(err error) error {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
 		switch pgErr.Code {
-		case "23505": // unique_violation
+		case "23505": // unique_violation (coupon_code atau recipient_nik duplikat)
 			return ErrConflict
 		case "23503": // foreign_key_violation
 			return ErrForeignKeyViolation
 		case "23514": // check_violation
 			return ErrConstraintViolation
+		case "40001", "40P01": // serialization_failure / deadlock_detected
+			return ErrConcurrentConflict
 		}
 	}
 	return err
@@ -204,7 +206,9 @@ func (r *distributionRepository) UpdateStatus(ctx context.Context, id int, statu
 }
 
 func (r *distributionRepository) AllocateCouponTx(ctx context.Context, dist *model.Distribution, actorID int, note string) error {
-	tx, err := r.db.Begin(ctx)
+	tx, err := r.db.BeginTx(ctx, pgx.TxOptions{
+		IsoLevel: pgx.ReadCommitted,
+	})
 	if err != nil {
 		return err
 	}
@@ -223,7 +227,7 @@ func (r *distributionRepository) AllocateCouponTx(ctx context.Context, dist *mod
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
-		return err
+		return mapPgError(err)
 	}
 
 	if status != "slaughtered" {
@@ -234,14 +238,20 @@ func (r *distributionRepository) AllocateCouponTx(ctx context.Context, dist *mod
 		return ErrQuotaExceeded
 	}
 
-	// 2. Tambah counter allocated_packages pada tabel animals
+	// 2. Tambah counter allocated_packages secara atomik dengan guard kondisi terakhir
 	updateAnimalQuery := `
 		UPDATE animals
 		SET allocated_packages = allocated_packages + 1
 		WHERE id = $1
+		  AND status = 'slaughtered'
+		  AND allocated_packages < estimated_packages
 	`
-	if _, err := tx.Exec(ctx, updateAnimalQuery, dist.AnimalID); err != nil {
+	cmdTag, err := tx.Exec(ctx, updateAnimalQuery, dist.AnimalID)
+	if err != nil {
 		return mapPgError(err)
+	}
+	if cmdTag.RowsAffected() == 0 {
+		return ErrQuotaExceeded
 	}
 
 	// 3. Simpan kupon baru ke tabel distributions
