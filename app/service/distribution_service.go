@@ -192,7 +192,7 @@ func (s *distributionService) Create(c *fiber.Ctx) error {
 		Success: true,
 		Message: "Alokasi distribusi kupon berhasil dibuat",
 		Data: fiber.Map{
-			"distribution": dist,
+			"distribution": sanitizeDistributionForScope(dist, scope),
 			"actor_id":     scope.ActorID,
 		},
 	})
@@ -226,7 +226,7 @@ func (s *distributionService) FindAll(c *fiber.Ctx) error {
 		Success: true,
 		Message: "Daftar distribusi berhasil diambil",
 		Data: fiber.Map{
-			"distributions": dists,
+			"distributions": sanitizeDistributionsForScope(dists, scope),
 		},
 	})
 }
@@ -264,7 +264,7 @@ func (s *distributionService) Redeem(c *fiber.Ctx) error {
 		Success: true,
 		Message: "Kupon distribusi berhasil ditebus",
 		Data: fiber.Map{
-			"distribution": dist,
+			"distribution": sanitizeDistributionForScope(dist, scope),
 			"actor_id":     scope.ActorID,
 		},
 	})
@@ -303,7 +303,7 @@ func (s *distributionService) Cancel(c *fiber.Ctx) error {
 		Success: true,
 		Message: "Kupon distribusi berhasil dibatalkan",
 		Data: fiber.Map{
-			"distribution": dist,
+			"distribution": sanitizeDistributionForScope(dist, scope),
 			"actor_id":     scope.ActorID,
 		},
 	})
@@ -348,4 +348,50 @@ func (s *distributionService) GetLogs(c *fiber.Ctx) error {
 			"logs":            logs,
 		},
 	})
+}
+
+func maskNIK(nik string) string {
+	trimmed := strings.TrimSpace(nik)
+	if trimmed == "" {
+		return trimmed
+	}
+
+	runes := []rune(trimmed)
+	n := len(runes)
+	if n <= 8 {
+		return strings.Repeat("*", n)
+	}
+
+	// Tampilkan 4 karakter awal dan 4 karakter akhir, sisanya '*'
+	masked := make([]rune, n)
+	for i := 0; i < n; i++ {
+		if i < 4 || i >= n-4 {
+			masked[i] = runes[i]
+		} else {
+			masked[i] = '*'
+		}
+	}
+	return string(masked)
+}
+
+func sanitizeDistributionForScope(dist *model.Distribution, scope authScope) *model.Distribution {
+	if dist == nil {
+		return nil
+	}
+	copied := *dist
+	if !scope.IsAdmin {
+		copied.RecipientNIK = maskNIK(copied.RecipientNIK)
+	}
+	return &copied
+}
+
+func sanitizeDistributionsForScope(dists []model.Distribution, scope authScope) []model.Distribution {
+	result := make([]model.Distribution, 0, len(dists))
+	for _, d := range dists {
+		if !scope.IsAdmin {
+			d.RecipientNIK = maskNIK(d.RecipientNIK)
+		}
+		result = append(result, d)
+	}
+	return result
 }
