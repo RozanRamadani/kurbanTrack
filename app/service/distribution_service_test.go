@@ -15,6 +15,7 @@ import (
 	"kurbantrack-backend/app/model"
 	"kurbantrack-backend/app/repository"
 	"kurbantrack-backend/app/service"
+	"kurbantrack-backend/helper"
 
 	"github.com/gofiber/fiber/v2"
 )
@@ -743,5 +744,240 @@ func TestDistributionService_FindAll_EmptyAndRepositoryError(t *testing.T) {
 	respErr := doJSONRequest(t, app, http.MethodGet, "/api/v1/distributions", nil)
 	if respErr.StatusCode != http.StatusInternalServerError {
 		t.Errorf("ekspektasi status 500, didapat %d", respErr.StatusCode)
+	}
+}
+
+// ----------------------------------------------------------------------------
+// REDEEM TESTS (ROLE, ATOMIC REGION, MASKING)
+// ----------------------------------------------------------------------------
+
+func TestDistributionService_Redeem_SuccessAndMasked(t *testing.T) {
+	app, distRepo, animalRepo, _ := setupDistributionApp(5, model.RolePanitiaDistribusi, strPtr("RT01"))
+	animal := seedTestAnimal(animalRepo, model.AnimalStatusSlaughtered, 10, 1)
+	rawNIK := "1234567890123456"
+	seedTestDistribution(distRepo, animal.ID, "KBN-REDEEM-01", rawNIK, "RT01", model.DistributionStatusAllocated)
+
+	resp := doJSONRequest(t, app, http.MethodPatch, "/api/v1/distributions/KBN-REDEEM-01/redeem", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("ekspektasi status 200, didapat %d", resp.StatusCode)
+	}
+
+	rawBody, _ := io.ReadAll(resp.Body)
+	if strings.Contains(string(rawBody), rawNIK) {
+		t.Fatalf("response Redeem tidak boleh mengekspos NIK asli: %s", string(rawBody))
+	}
+
+	var res struct {
+		Success bool                       `json:"success"`
+		Data    model.DistributionResponse `json:"data"`
+	}
+	if err := json.Unmarshal(rawBody, &res); err != nil {
+		t.Fatalf("gagal decode response: %v", err)
+	}
+	if res.Data.Status != model.DistributionStatusRedeemed || res.Data.RedeemedAt == nil {
+		t.Errorf("ekspektasi status redeemed dengan redeemed_at terisi, didapat %+v", res.Data)
+	}
+	if res.Data.RecipientNIK != "123456******3456" {
+		t.Errorf("ekspektasi NIK tersamarkan, didapat %q", res.Data.RecipientNIK)
+	}
+	if distRepo.redeemCalls != 1 || distRepo.lastActorID != 5 || distRepo.lastRegionRT != "RT01" {
+		t.Errorf("ekspektasi RedeemCouponTx(actor=5, region='RT01'), didapat calls=%d actor=%d region=%q", distRepo.redeemCalls, distRepo.lastActorID, distRepo.lastRegionRT)
+	}
+	if len(distRepo.logs) != 1 || distRepo.logs[0].ToStatus != model.DistributionStatusRedeemed {
+		t.Errorf("ekspektasi 1 audit log redeem, didapat %+v", distRepo.logs)
+	}
+}
+
+func TestDistributionService_Redeem_RoleAndRegionAuthorization(t *testing.T) {
+	cases := []struct {
+		name       string
+		actorID    int
+		role       string
+		regionRT   *string
+		wantStatus int
+		wantCalls  int
+	}{
+		{name: "missing actor id", actorID: 0, role: model.RolePanitiaDistribusi, regionRT: strPtr("RT01"), wantStatus: http.StatusUnauthorized, wantCalls: 0},
+		{name: "admin forbidden", actorID: 1, role: model.RoleAdmin, regionRT: nil, wantStatus: http.StatusForbidden, wantCalls: 0},
+		{name: "koordinator forbidden", actorID: 2, role: model.RoleKoordinatorWilayah, regionRT: strPtr("RT01"), wantStatus: http.StatusForbidden, wantCalls: 0},
+		{name: "panitia nil region", actorID: 5, role: model.RolePanitiaDistribusi, regionRT: nil, wantStatus: http.StatusForbidden, wantCalls: 0},
+		{name: "panitia whitespace region", actorID: 5, role: model.RolePanitiaDistribusi, regionRT: strPtr("   "), wantStatus: http.StatusForbidden, wantCalls: 0},
+		{name: "panitia cross region atomic reject", actorID: 5, role: model.RolePanitiaDistribusi, regionRT: strPtr("RT02"), wantStatus: http.StatusForbidden, wantCalls: 1},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			app, distRepo, animalRepo, _ := setupDistributionApp(tc.actorID, tc.role, tc.regionRT)
+			animal := seedTestAnimal(animalRepo, model.AnimalStatusSlaughtered, 10, 1)
+			d := seedTestDistribution(distRepo, animal.ID, "KBN-CROSS-01", "1234567890123456", "RT01", model.DistributionStatusAllocated)
+
+			resp := doJSONRequest(t, app, http.MethodPatch, "/api/v1/distributions/KBN-CROSS-01/redeem", nil)
+			if resp.StatusCode != tc.wantStatus {
+				t.Errorf("%s: ekspektasi %d, didapat %d", tc.name, tc.wantStatus, resp.StatusCode)
+			}
+			if distRepo.redeemCalls != tc.wantCalls {
+				t.Errorf("%s: ekspektasi redeemCalls=%d, didapat %d", tc.name, tc.wantCalls, distRepo.redeemCalls)
+			}
+			if distRepo.distributions[d.ID].Status != model.DistributionStatusAllocated {
+				t.Errorf("%s: status kupon tidak boleh berubah saat ditolak", tc.name)
+			}
+			if len(distRepo.logs) != 0 {
+				t.Errorf("%s: tidak boleh ada audit log saat transaksi ditolak", tc.name)
+			}
+		})
+	}
+}
+
+func TestDistributionService_Redeem_ValidationNotFoundAndErrors(t *testing.T) {
+	app, distRepo, animalRepo, _ := setupDistributionApp(5, model.RolePanitiaDistribusi, strPtr("RT01"))
+
+	if resp := doJSONRequest(t, app, http.MethodPatch, "/api/v1/distributions/redeem-empty", nil); resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("kode kosong: ekspektasi 400, didapat %d", resp.StatusCode)
+	}
+	if resp := doJSONRequest(t, app, http.MethodPatch, "/api/v1/distributions/"+strings.Repeat("A", 31)+"/redeem", nil); resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("kode > 30: ekspektasi 400, didapat %d", resp.StatusCode)
+	}
+	if resp := doJSONRequest(t, app, http.MethodPatch, "/api/v1/distributions/KBN-MISSING/redeem", nil); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("not found: ekspektasi 404, didapat %d", resp.StatusCode)
+	}
+
+	animal := seedTestAnimal(animalRepo, model.AnimalStatusSlaughtered, 10, 2)
+	seedTestDistribution(distRepo, animal.ID, "KBN-RED", "1234567890123456", "RT01", model.DistributionStatusRedeemed)
+	seedTestDistribution(distRepo, animal.ID, "KBN-CAN", "1234567890123457", "RT01", model.DistributionStatusCancelled)
+
+	if resp := doJSONRequest(t, app, http.MethodPatch, "/api/v1/distributions/KBN-RED/redeem", nil); resp.StatusCode != http.StatusConflict {
+		t.Errorf("sudah redeemed: ekspektasi 409, didapat %d", resp.StatusCode)
+	}
+	if resp := doJSONRequest(t, app, http.MethodPatch, "/api/v1/distributions/KBN-CAN/redeem", nil); resp.StatusCode != http.StatusConflict {
+		t.Errorf("sudah cancelled: ekspektasi 409, didapat %d", resp.StatusCode)
+	}
+
+	distRepo.redeemErr = errors.New("tx failure")
+	if resp := doJSONRequest(t, app, http.MethodPatch, "/api/v1/distributions/KBN-RED/redeem", nil); resp.StatusCode != http.StatusInternalServerError {
+		t.Errorf("tx error: ekspektasi 500, didapat %d", resp.StatusCode)
+	}
+}
+
+// ----------------------------------------------------------------------------
+// CANCEL TESTS (ROLE, ATOMIC REGION, QUOTA, MASKING)
+// ----------------------------------------------------------------------------
+
+func TestDistributionService_Cancel_SuccessAndMasked(t *testing.T) {
+	app, distRepo, animalRepo, _ := setupDistributionApp(3, model.RoleKoordinatorWilayah, strPtr("RT01"))
+	animal := seedTestAnimal(animalRepo, model.AnimalStatusSlaughtered, 10, 1)
+	rawNIK := "1234567890123456"
+	seedTestDistribution(distRepo, animal.ID, "KBN-CANCEL-01", rawNIK, "RT01", model.DistributionStatusAllocated)
+
+	resp := doJSONRequest(t, app, http.MethodPatch, "/api/v1/distributions/KBN-CANCEL-01/cancel", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("ekspektasi status 200, didapat %d", resp.StatusCode)
+	}
+
+	rawBody, _ := io.ReadAll(resp.Body)
+	if strings.Contains(string(rawBody), rawNIK) {
+		t.Fatalf("response Cancel tidak boleh mengekspos NIK asli: %s", string(rawBody))
+	}
+
+	var res struct {
+		Success bool                       `json:"success"`
+		Data    model.DistributionResponse `json:"data"`
+	}
+	if err := json.Unmarshal(rawBody, &res); err != nil {
+		t.Fatalf("gagal decode response: %v", err)
+	}
+	if res.Data.Status != model.DistributionStatusCancelled {
+		t.Errorf("ekspektasi status cancelled, didapat %s", res.Data.Status)
+	}
+	if res.Data.RecipientNIK != "123456******3456" {
+		t.Errorf("ekspektasi NIK tersamarkan, didapat %q", res.Data.RecipientNIK)
+	}
+	if animalRepo.animals[animal.ID].AllocatedPackages != 0 {
+		t.Errorf("ekspektasi kuota kembali menjadi 0, didapat %d", animalRepo.animals[animal.ID].AllocatedPackages)
+	}
+	if distRepo.cancelCalls != 1 || distRepo.lastActorID != 3 || distRepo.lastRegionRT != "RT01" {
+		t.Errorf("ekspektasi CancelCouponTx(actor=3, region='RT01'), didapat calls=%d actor=%d region=%q", distRepo.cancelCalls, distRepo.lastActorID, distRepo.lastRegionRT)
+	}
+	if len(distRepo.logs) != 1 || distRepo.logs[0].ToStatus != model.DistributionStatusCancelled {
+		t.Errorf("ekspektasi 1 audit log cancel, didapat %+v", distRepo.logs)
+	}
+}
+
+func TestDistributionService_Cancel_RoleAndRegionAuthorization(t *testing.T) {
+	cases := []struct {
+		name       string
+		actorID    int
+		role       string
+		regionRT   *string
+		wantStatus int
+		wantCalls  int
+	}{
+		{name: "missing actor id", actorID: 0, role: model.RoleKoordinatorWilayah, regionRT: strPtr("RT01"), wantStatus: http.StatusUnauthorized, wantCalls: 0},
+		{name: "admin forbidden", actorID: 1, role: model.RoleAdmin, regionRT: nil, wantStatus: http.StatusForbidden, wantCalls: 0},
+		{name: "panitia forbidden", actorID: 5, role: model.RolePanitiaDistribusi, regionRT: strPtr("RT01"), wantStatus: http.StatusForbidden, wantCalls: 0},
+		{name: "koordinator nil region", actorID: 3, role: model.RoleKoordinatorWilayah, regionRT: nil, wantStatus: http.StatusForbidden, wantCalls: 0},
+		{name: "koordinator whitespace region", actorID: 3, role: model.RoleKoordinatorWilayah, regionRT: strPtr("   "), wantStatus: http.StatusForbidden, wantCalls: 0},
+		{name: "koordinator cross region atomic reject", actorID: 3, role: model.RoleKoordinatorWilayah, regionRT: strPtr("RT02"), wantStatus: http.StatusForbidden, wantCalls: 1},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			app, distRepo, animalRepo, _ := setupDistributionApp(tc.actorID, tc.role, tc.regionRT)
+			animal := seedTestAnimal(animalRepo, model.AnimalStatusSlaughtered, 10, 1)
+			d := seedTestDistribution(distRepo, animal.ID, "KBN-CROSS-02", "1234567890123456", "RT01", model.DistributionStatusAllocated)
+
+			resp := doJSONRequest(t, app, http.MethodPatch, "/api/v1/distributions/KBN-CROSS-02/cancel", nil)
+			if resp.StatusCode != tc.wantStatus {
+				t.Errorf("%s: ekspektasi %d, didapat %d", tc.name, tc.wantStatus, resp.StatusCode)
+			}
+			if distRepo.cancelCalls != tc.wantCalls {
+				t.Errorf("%s: ekspektasi cancelCalls=%d, didapat %d", tc.name, tc.wantCalls, distRepo.cancelCalls)
+			}
+			if distRepo.distributions[d.ID].Status != model.DistributionStatusAllocated {
+				t.Errorf("%s: status kupon tidak boleh berubah saat ditolak", tc.name)
+			}
+			if animalRepo.animals[animal.ID].AllocatedPackages != 1 {
+				t.Errorf("%s: kuota hewan tidak boleh berubah saat cancel ditolak", tc.name)
+			}
+			if len(distRepo.logs) != 0 {
+				t.Errorf("%s: tidak boleh ada audit log saat transaksi ditolak", tc.name)
+			}
+		})
+	}
+}
+
+func TestDistributionService_Cancel_ValidationNotFoundAndErrors(t *testing.T) {
+	app, distRepo, animalRepo, _ := setupDistributionApp(3, model.RoleKoordinatorWilayah, strPtr("RT01"))
+
+	if resp := doJSONRequest(t, app, http.MethodPatch, "/api/v1/distributions/cancel-empty", nil); resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("kode kosong: ekspektasi 400, didapat %d", resp.StatusCode)
+	}
+	if resp := doJSONRequest(t, app, http.MethodPatch, "/api/v1/distributions/"+strings.Repeat("B", 31)+"/cancel", nil); resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("kode > 30: ekspektasi 400, didapat %d", resp.StatusCode)
+	}
+	if resp := doJSONRequest(t, app, http.MethodPatch, "/api/v1/distributions/KBN-MISSING/cancel", nil); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("not found: ekspektasi 404, didapat %d", resp.StatusCode)
+	}
+
+	animal := seedTestAnimal(animalRepo, model.AnimalStatusSlaughtered, 10, 2)
+	seedTestDistribution(distRepo, animal.ID, "KBN-RED", "1234567890123456", "RT01", model.DistributionStatusRedeemed)
+	seedTestDistribution(distRepo, animal.ID, "KBN-CAN", "1234567890123457", "RT01", model.DistributionStatusCancelled)
+
+	if resp := doJSONRequest(t, app, http.MethodPatch, "/api/v1/distributions/KBN-RED/cancel", nil); resp.StatusCode != http.StatusConflict {
+		t.Errorf("sudah redeemed: ekspektasi 409, didapat %d", resp.StatusCode)
+	}
+	if resp := doJSONRequest(t, app, http.MethodPatch, "/api/v1/distributions/KBN-CAN/cancel", nil); resp.StatusCode != http.StatusConflict {
+		t.Errorf("sudah cancelled: ekspektasi 409, didapat %d", resp.StatusCode)
+	}
+
+	distRepo.cancelErr = errors.New("tx failure")
+	resp := doJSONRequest(t, app, http.MethodPatch, "/api/v1/distributions/KBN-RED/cancel", nil)
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Errorf("tx error: ekspektasi 500, didapat %d", resp.StatusCode)
+	}
+
+	var errResp helper.Response
+	_ = json.NewDecoder(resp.Body).Decode(&errResp)
+	if errResp.Success {
+		t.Error("ekspektasi success false pada error response")
 	}
 }
