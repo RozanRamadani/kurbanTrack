@@ -351,7 +351,13 @@ func TestDistributionRepository_Integration(t *testing.T) {
 			t.Fatalf("alokasi gagal: %v", err)
 		}
 
-		redeemed, err := repo.RedeemCouponTx(ctx, dist.CouponCode, panitiaID, "Paket daging diserahkan")
+		// Redeem lintas wilayah harus ditolak di dalam transaksi
+		_, err := repo.RedeemCouponTx(ctx, dist.CouponCode, panitiaID, "RT99", "Percobaan redeem lintas wilayah")
+		if !errors.Is(err, ErrForbiddenRegion) {
+			t.Fatalf("expected ErrForbiddenRegion on cross-region redeem, got: %v", err)
+		}
+
+		redeemed, err := repo.RedeemCouponTx(ctx, dist.CouponCode, panitiaID, "RT04", "Paket daging diserahkan")
 		if err != nil {
 			t.Fatalf("redeem gagal: %v", err)
 		}
@@ -360,7 +366,7 @@ func TestDistributionRepository_Integration(t *testing.T) {
 		}
 
 		// Percobaan redeem kedua harus ditolak
-		_, err = repo.RedeemCouponTx(ctx, dist.CouponCode, panitiaID, "Redeem ulang")
+		_, err = repo.RedeemCouponTx(ctx, dist.CouponCode, panitiaID, "RT04", "Redeem ulang")
 		if !errors.Is(err, ErrInvalidStatusTransition) {
 			t.Fatalf("expected ErrInvalidStatusTransition on double redeem, got: %v", err)
 		}
@@ -390,7 +396,13 @@ func TestDistributionRepository_Integration(t *testing.T) {
 			t.Fatalf("alokasi gagal: %v", err)
 		}
 
-		cancelled, err := repo.CancelCouponTx(ctx, dist.CouponCode, coordID, "Penerima pindah domisili")
+		// Cancel lintas wilayah harus ditolak di dalam transaksi
+		_, err := repo.CancelCouponTx(ctx, dist.CouponCode, coordID, "RT99", "Percobaan cancel lintas wilayah")
+		if !errors.Is(err, ErrForbiddenRegion) {
+			t.Fatalf("expected ErrForbiddenRegion on cross-region cancel, got: %v", err)
+		}
+
+		cancelled, err := repo.CancelCouponTx(ctx, dist.CouponCode, coordID, "RT05", "Penerima pindah domisili")
 		if err != nil {
 			t.Fatalf("cancel gagal: %v", err)
 		}
@@ -406,7 +418,7 @@ func TestDistributionRepository_Integration(t *testing.T) {
 		}
 
 		// Kupon yang sudah dibatalkan tidak boleh bisa di-redeem
-		_, err = repo.RedeemCouponTx(ctx, dist.CouponCode, coordID, "Coba redeem kupon batal")
+		_, err = repo.RedeemCouponTx(ctx, dist.CouponCode, coordID, "RT05", "Coba redeem kupon batal")
 		if !errors.Is(err, ErrInvalidStatusTransition) {
 			t.Fatalf("expected ErrInvalidStatusTransition, got: %v", err)
 		}
@@ -510,7 +522,7 @@ func TestDistributionRepository_Concurrency(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				<-startCh
-				_, err := repo.RedeemCouponTx(ctx, dist.CouponCode, panitiaID, "Concurrent redeem")
+				_, err := repo.RedeemCouponTx(ctx, dist.CouponCode, panitiaID, "RT01", "Concurrent redeem")
 				switch {
 				case err == nil:
 					redeemWins.Add(1)
@@ -528,7 +540,7 @@ func TestDistributionRepository_Concurrency(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				<-startCh
-				_, err := repo.CancelCouponTx(ctx, dist.CouponCode, coordID, "Concurrent cancel")
+				_, err := repo.CancelCouponTx(ctx, dist.CouponCode, coordID, "RT01", "Concurrent cancel")
 				switch {
 				case err == nil:
 					cancelWins.Add(1)

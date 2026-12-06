@@ -19,12 +19,13 @@ type DistributionRepository interface {
 	FindByID(ctx context.Context, id int) (*model.Distribution, error)
 	FindByCouponCode(ctx context.Context, couponCode string) (*model.Distribution, error)
 	FindAll(ctx context.Context) ([]model.Distribution, error)
+	FindAllByRegionRT(ctx context.Context, regionRT string) ([]model.Distribution, error)
 	UpdateStatus(ctx context.Context, id int, status string, redeemedAt *time.Time) error
 
 	// Atomic transactional operations
 	AllocateCouponTx(ctx context.Context, dist *model.Distribution, actorID int, note string) error
-	RedeemCouponTx(ctx context.Context, couponCode string, actorID int, note string) (*model.Distribution, error)
-	CancelCouponTx(ctx context.Context, couponCode string, actorID int, note string) (*model.Distribution, error)
+	RedeemCouponTx(ctx context.Context, couponCode string, actorID int, regionRT string, note string) (*model.Distribution, error)
+	CancelCouponTx(ctx context.Context, couponCode string, actorID int, regionRT string, note string) (*model.Distribution, error)
 }
 
 type distributionRepository struct {
@@ -216,6 +217,47 @@ func (r *distributionRepository) FindAll(ctx context.Context) ([]model.Distribut
 	return dists, nil
 }
 
+func (r *distributionRepository) FindAllByRegionRT(ctx context.Context, regionRT string) ([]model.Distribution, error) {
+	query := `
+		SELECT id, coupon_code, animal_id, coordinator_id, recipient_nik, recipient_name, recipient_rt, status, redeemed_at, created_at
+		FROM distributions
+		WHERE recipient_rt = $1
+		ORDER BY id ASC
+	`
+
+	rows, err := r.db.Query(ctx, query, strings.TrimSpace(regionRT))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	dists := make([]model.Distribution, 0)
+	for rows.Next() {
+		var dist model.Distribution
+		if err := rows.Scan(
+			&dist.ID,
+			&dist.CouponCode,
+			&dist.AnimalID,
+			&dist.CoordinatorID,
+			&dist.RecipientNIK,
+			&dist.RecipientName,
+			&dist.RecipientRT,
+			&dist.Status,
+			&dist.RedeemedAt,
+			&dist.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		dists = append(dists, dist)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	return dists, nil
+}
+
 func (r *distributionRepository) UpdateStatus(ctx context.Context, id int, status string, redeemedAt *time.Time) error {
 	query := `
 		UPDATE distributions
@@ -315,7 +357,12 @@ func (r *distributionRepository) AllocateCouponTx(ctx context.Context, dist *mod
 	return tx.Commit(ctx)
 }
 
-func (r *distributionRepository) RedeemCouponTx(ctx context.Context, couponCode string, actorID int, note string) (*model.Distribution, error) {
+func (r *distributionRepository) RedeemCouponTx(ctx context.Context, couponCode string, actorID int, regionRT string, note string) (*model.Distribution, error) {
+	region := strings.TrimSpace(regionRT)
+	if region == "" {
+		return nil, ErrForbiddenRegion
+	}
+
 	tx, err := r.db.BeginTx(ctx, pgx.TxOptions{
 		IsoLevel: pgx.ReadCommitted,
 	})
@@ -351,7 +398,10 @@ func (r *distributionRepository) RedeemCouponTx(ctx context.Context, couponCode 
 		return nil, mapPgError(err)
 	}
 
-	// Kupon hanya boleh di-redeem jika status saat ini adalah 'allocated'
+	if strings.TrimSpace(dist.RecipientRT) != region {
+		return nil, ErrForbiddenRegion
+	}
+
 	if dist.Status != model.DistributionStatusAllocated {
 		return nil, ErrInvalidStatusTransition
 	}
@@ -365,9 +415,9 @@ func (r *distributionRepository) RedeemCouponTx(ctx context.Context, couponCode 
 	updateQuery := `
 		UPDATE distributions
 		SET status = $1, redeemed_at = $2
-		WHERE id = $3 AND status = $4
+		WHERE id = $3 AND status = $4 AND recipient_rt = $5
 	`
-	cmdTag, err := tx.Exec(ctx, updateQuery, dist.Status, dist.RedeemedAt, dist.ID, prevStatus)
+	cmdTag, err := tx.Exec(ctx, updateQuery, dist.Status, dist.RedeemedAt, dist.ID, prevStatus, region)
 	if err != nil {
 		return nil, mapPgError(err)
 	}
@@ -387,7 +437,12 @@ func (r *distributionRepository) RedeemCouponTx(ctx context.Context, couponCode 
 	return &dist, nil
 }
 
-func (r *distributionRepository) CancelCouponTx(ctx context.Context, couponCode string, actorID int, note string) (*model.Distribution, error) {
+func (r *distributionRepository) CancelCouponTx(ctx context.Context, couponCode string, actorID int, regionRT string, note string) (*model.Distribution, error) {
+	region := strings.TrimSpace(regionRT)
+	if region == "" {
+		return nil, ErrForbiddenRegion
+	}
+
 	tx, err := r.db.BeginTx(ctx, pgx.TxOptions{
 		IsoLevel: pgx.ReadCommitted,
 	})
@@ -423,7 +478,10 @@ func (r *distributionRepository) CancelCouponTx(ctx context.Context, couponCode 
 		return nil, mapPgError(err)
 	}
 
-	// Hanya kupon berstatus 'allocated' yang dapat dibatalkan
+	if strings.TrimSpace(dist.RecipientRT) != region {
+		return nil, ErrForbiddenRegion
+	}
+
 	if dist.Status != model.DistributionStatusAllocated {
 		return nil, ErrInvalidStatusTransition
 	}
@@ -435,9 +493,9 @@ func (r *distributionRepository) CancelCouponTx(ctx context.Context, couponCode 
 	updateDistQuery := `
 		UPDATE distributions
 		SET status = $1
-		WHERE id = $2 AND status = $3
+		WHERE id = $2 AND status = $3 AND recipient_rt = $4
 	`
-	distCmdTag, err := tx.Exec(ctx, updateDistQuery, dist.Status, dist.ID, prevStatus)
+	distCmdTag, err := tx.Exec(ctx, updateDistQuery, dist.Status, dist.ID, prevStatus, region)
 	if err != nil {
 		return nil, mapPgError(err)
 	}
