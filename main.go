@@ -45,7 +45,7 @@ func main() {
 	distributionLogRepo := repository.NewDistributionLogRepository(dbPool)
 
 	// 5. Inisialisasi services
-	healthService := service.NewHealthService(dbPool)
+	healthService := service.NewHealthServiceWithLogger(dbPool, appLogger.Error)
 	authService := service.NewAuthService(userRepo)
 	animalService := service.NewAnimalService(animalRepo)
 	distributionService := service.NewDistributionService(distributionRepo, animalRepo, distributionLogRepo)
