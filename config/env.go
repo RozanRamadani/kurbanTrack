@@ -39,11 +39,38 @@ func LoadConfig() *Config {
 	}
 }
 
-// Validate memastikan parameter konfigurasi esensial terisi dan tidak kosong.
+// MinProductionJWTSecretLength adalah panjang minimum JWT_SECRET (dalam byte) untuk environment production.
+const MinProductionJWTSecretLength = 32
+
+func isPlaceholderJWTSecret(secret string) bool {
+	switch strings.ToLower(strings.TrimSpace(secret)) {
+	case "your_jwt_secret_key_here",
+		"replace_with_a_long_random_secret",
+		"changeme",
+		"secret",
+		"jwt_secret":
+		return true
+	default:
+		return false
+	}
+}
+
+// Validate memastikan parameter konfigurasi esensial terisi, kuat, dan tidak memakai placeholder di production.
 func (c *Config) Validate() error {
-	if strings.TrimSpace(c.JWTSecret) == "" {
+	secret := strings.TrimSpace(c.JWTSecret)
+	if secret == "" {
 		return errors.New("JWT_SECRET wajib dikonfigurasi dan tidak boleh kosong")
 	}
+
+	if strings.EqualFold(strings.TrimSpace(c.AppEnv), "production") {
+		if isPlaceholderJWTSecret(secret) {
+			return errors.New("JWT_SECRET tidak boleh menggunakan nilai placeholder pada environment production")
+		}
+		if len(secret) < MinProductionJWTSecretLength {
+			return fmt.Errorf("JWT_SECRET minimal %d karakter/byte pada environment production", MinProductionJWTSecretLength)
+		}
+	}
+
 	return nil
 }
 
