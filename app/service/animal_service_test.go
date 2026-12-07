@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -773,5 +775,225 @@ func TestAnimalService_UpdateHTTP_RevertToRegistered_Returns400(t *testing.T) {
 
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Errorf("Ekspektasi HTTP 400 Bad Request, didapat %d", resp.StatusCode)
+	}
+}
+
+func TestAnimalService_Create_MissingRequiredAndEdgeCases(t *testing.T) {
+	repo := newMockAnimalRepo()
+	svc := service.NewAnimalService(repo)
+	ctx := context.Background()
+
+	// Nil request tidak boleh panic
+	_, err := svc.CreateAnimal(ctx, nil)
+	var valErr *service.ValidationError
+	if !errors.As(err, &valErr) || valErr.Field != "request" {
+		t.Errorf("Ekspektasi ValidationError pada field 'request' untuk nil req, didapat: %v", err)
+	}
+
+	cases := []struct {
+		name      string
+		req       *model.AnimalCreateRequest
+		wantField string
+	}{
+		{
+			name: "empty code",
+			req: &model.AnimalCreateRequest{
+				Code:              "   ",
+				Species:           model.SpeciesSapi,
+				SohibulName:       "Ahmad",
+				WeightKg:          300.0,
+				EstimatedPackages: 50,
+			},
+			wantField: "code",
+		},
+		{
+			name: "code exceeds 20 chars",
+			req: &model.AnimalCreateRequest{
+				Code:              strings.Repeat("C", 21),
+				Species:           model.SpeciesSapi,
+				SohibulName:       "Ahmad",
+				WeightKg:          300.0,
+				EstimatedPackages: 50,
+			},
+			wantField: "code",
+		},
+		{
+			name: "empty sohibul_name",
+			req: &model.AnimalCreateRequest{
+				Code:              "SP-901",
+				Species:           model.SpeciesSapi,
+				SohibulName:       "   ",
+				WeightKg:          300.0,
+				EstimatedPackages: 50,
+			},
+			wantField: "sohibul_name",
+		},
+		{
+			name: "sohibul_name exceeds 150 chars",
+			req: &model.AnimalCreateRequest{
+				Code:              "SP-902",
+				Species:           model.SpeciesSapi,
+				SohibulName:       strings.Repeat("A", 151),
+				WeightKg:          300.0,
+				EstimatedPackages: 50,
+			},
+			wantField: "sohibul_name",
+		},
+		{
+			name: "NaN weight",
+			req: &model.AnimalCreateRequest{
+				Code:              "SP-903",
+				Species:           model.SpeciesSapi,
+				SohibulName:       "Ahmad",
+				WeightKg:          math.NaN(),
+				EstimatedPackages: 50,
+			},
+			wantField: "weight_kg",
+		},
+		{
+			name: "Inf weight",
+			req: &model.AnimalCreateRequest{
+				Code:              "SP-904",
+				Species:           model.SpeciesSapi,
+				SohibulName:       "Ahmad",
+				WeightKg:          math.Inf(1),
+				EstimatedPackages: 50,
+			},
+			wantField: "weight_kg",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := svc.CreateAnimal(ctx, tc.req)
+			if !errors.As(err, &valErr) || valErr.Field != tc.wantField {
+				t.Errorf("%s: ekspektasi ValidationError pada %q, didapat: %v", tc.name, tc.wantField, err)
+			}
+		})
+	}
+}
+
+func TestAnimalService_FindAll_EmptyAndRepoError(t *testing.T) {
+	repo := newMockAnimalRepo()
+	svc := service.NewAnimalService(repo)
+	ctx := context.Background()
+
+	all, err := svc.GetAllAnimals(ctx)
+	if err != nil {
+		t.Fatalf("Ekspektasi GetAllAnimals pada data kosong berhasil, didapat: %v", err)
+	}
+	if len(all) != 0 {
+		t.Errorf("Ekspektasi 0 hewan, didapat %d", len(all))
+	}
+
+	dbErr := errors.New("db query failed")
+	repo.findErr = dbErr
+	if _, err := svc.GetAllAnimals(ctx); !errors.Is(err, dbErr) {
+		t.Errorf("Ekspektasi error repository diteruskan pada GetAllAnimals, didapat: %v", err)
+	}
+	if _, err := svc.GetAnimalByID(ctx, 1); !errors.Is(err, dbErr) {
+		t.Errorf("Ekspektasi error repository diteruskan pada GetAnimalByID, didapat: %v", err)
+	}
+}
+
+func TestAnimalService_Update_NotFoundConflictNilAndRepoError(t *testing.T) {
+	repo := newMockAnimalRepo()
+	svc := service.NewAnimalService(repo)
+	ctx := context.Background()
+
+	// Update ID tidak ditemukan
+	_, err := svc.UpdateAnimal(ctx, 999, &model.AnimalUpdateRequest{
+		Code:              "SP-404",
+		Species:           model.SpeciesSapi,
+		SohibulName:       "Ahmad",
+		WeightKg:          300.0,
+		EstimatedPackages: 50,
+	})
+	if !errors.Is(err, service.ErrNotFound) {
+		t.Errorf("Ekspektasi ErrNotFound, didapat: %v", err)
+	}
+
+	a1, _ := svc.CreateAnimal(ctx, &model.AnimalCreateRequest{
+		Code:              "SP-U1",
+		Species:           model.SpeciesSapi,
+		SohibulName:       "Ahmad",
+		WeightKg:          300.0,
+		EstimatedPackages: 50,
+	})
+	a2, _ := svc.CreateAnimal(ctx, &model.AnimalCreateRequest{
+		Code:              "SP-U2",
+		Species:           model.SpeciesSapi,
+		SohibulName:       "Budi",
+		WeightKg:          320.0,
+		EstimatedPackages: 60,
+	})
+
+	// Nil request pada Update tidak boleh panic
+	_, err = svc.UpdateAnimal(ctx, a1.ID, nil)
+	var valErr *service.ValidationError
+	if !errors.As(err, &valErr) || valErr.Field != "request" {
+		t.Errorf("Ekspektasi ValidationError pada 'request' untuk nil update req, didapat: %v", err)
+	}
+
+	// Code melebihi 20 karakter pada Update
+	_, err = svc.UpdateAnimal(ctx, a1.ID, &model.AnimalUpdateRequest{
+		Code:              strings.Repeat("X", 21),
+		Species:           model.SpeciesSapi,
+		SohibulName:       "Ahmad",
+		WeightKg:          300.0,
+		EstimatedPackages: 50,
+	})
+	if !errors.As(err, &valErr) || valErr.Field != "code" {
+		t.Errorf("Ekspektasi ValidationError pada 'code' > 20 char, didapat: %v", err)
+	}
+
+	// Duplicate code conflict saat Update
+	_, err = svc.UpdateAnimal(ctx, a2.ID, &model.AnimalUpdateRequest{
+		Code:              "SP-U1",
+		Species:           model.SpeciesSapi,
+		SohibulName:       "Budi",
+		WeightKg:          320.0,
+		EstimatedPackages: 60,
+	})
+	if !errors.Is(err, service.ErrConflict) {
+		t.Errorf("Ekspektasi ErrConflict saat update dengan kode duplikat, didapat: %v", err)
+	}
+
+	// Generic repository error saat Update
+	dbErr := errors.New("update tx failed")
+	repo.updateErr = dbErr
+	_, err = svc.UpdateAnimal(ctx, a2.ID, &model.AnimalUpdateRequest{
+		Code:              "SP-U2",
+		Species:           model.SpeciesSapi,
+		SohibulName:       "Budi",
+		WeightKg:          320.0,
+		EstimatedPackages: 60,
+	})
+	if !errors.Is(err, dbErr) {
+		t.Errorf("Ekspektasi error repository diteruskan saat Update, didapat: %v", err)
+	}
+}
+
+func TestAnimalService_Delete_Success(t *testing.T) {
+	repo := newMockAnimalRepo()
+	svc := service.NewAnimalService(repo)
+	ctx := context.Background()
+
+	created, err := svc.CreateAnimal(ctx, &model.AnimalCreateRequest{
+		Code:              "KB-DEL-1",
+		Species:           model.SpeciesKambing,
+		SohibulName:       "Umar",
+		WeightKg:          35.0,
+		EstimatedPackages: 15,
+	})
+	if err != nil {
+		t.Fatalf("Gagal create hewan: %v", err)
+	}
+
+	if err := svc.DeleteAnimal(ctx, created.ID); err != nil {
+		t.Fatalf("Ekspektasi DeleteAnimal berhasil saat tanpa alokasi aktif, didapat: %v", err)
+	}
+	if _, err := svc.GetAnimalByID(ctx, created.ID); !errors.Is(err, service.ErrNotFound) {
+		t.Errorf("Ekspektasi ErrNotFound setelah dihapus, didapat: %v", err)
 	}
 }
