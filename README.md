@@ -7,10 +7,10 @@ REST API untuk pengelolaan hewan qurban dan distribusi paket daging. Backend dib
 - **Autentikasi**: registrasi dan login menggunakan JWT.
 - **Animals CRUD**: pengelolaan data hewan qurban.
 - **Distribusi kupon**: alokasi, daftar distribusi, penebusan, dan pembatalan kupon.
-- **RBAC**: pembatasan endpoint berdasarkan role.
-- **Isolasi wilayah**: koordinator dan panitia hanya mengakses data sesuai `region_rt` pada JWT.
-- **Perlindungan data**: NIK penerima disamarkan pada response distribusi.
-- **Audit log**: riwayat perubahan status kupon tersimpan di `distribution_logs` dan dapat diakses melalui API.
+- **RBAC**: pembatasan endpoint berdasarkan role (`admin`, `koordinator_wilayah`, `panitia_distribusi`).
+- **Isolasi wilayah**: akses distribusi non-admin dibatasi berdasarkan claim `region_rt` pada JWT.
+- **Perlindungan data**: NIK penerima disamarkan pada response distribusi untuk role non-admin, sedangkan `admin` melihat data penuh.
+- **Audit log**: riwayat perubahan status kupon tersimpan di `distribution_logs` dengan `actor_id` dari identitas JWT dan dapat diakses melalui API.
 - **Transaksi PostgreSQL**: alokasi, redeem, cancel, pembaruan kuota, dan pencatatan audit dilakukan secara atomik pada repository.
 
 ## 2. Tech Stack
@@ -115,11 +115,11 @@ Aplikasi menggunakan `APP_PORT` (default dari konfigurasi: `8080`). Startup akan
 
 | Role | Hak akses utama |
 |---|---|
-| `admin` | Mengelola hewan dan melihat seluruh data distribusi serta audit log |
+| `admin` | Mengelola hewan dan melihat seluruh data distribusi serta audit log (dengan NIK tidak dimasking) |
 | `koordinator_wilayah` | Membuat dan membatalkan alokasi; melihat data dan audit log pada wilayahnya |
 | `panitia_distribusi` | Melihat distribusi dan menebus kupon pada wilayahnya |
 
-Registrasi publik (`POST /api/v1/auth/register`) selalu menetapkan role `panitia_distribusi`. Role dengan hak lebih tinggi harus diberikan melalui proses provisioning akun yang tepercaya, bukan melalui payload registrasi publik.
+Registrasi publik (`POST /api/v1/auth/register`) menetapkan role default `panitia_distribusi` dan menolak password kosong/hanya spasi atau melebihi batas 72 byte bcrypt. Role dengan hak lebih tinggi harus diberikan melalui proses provisioning akun yang tepercaya, bukan melalui payload registrasi publik.
 
 Untuk endpoint distribusi non-admin, wilayah diambil dari claim `region_rt` pada JWT. Nilai wilayah pada request tidak dapat digunakan untuk memperluas akses pengguna.
 
@@ -138,7 +138,7 @@ Authorization: Bearer <JWT>
 | Method | Endpoint | Akses | Keterangan |
 |---|---|---|---|
 | GET | `/health` | Publik | Memeriksa kesiapan aplikasi dan koneksi database |
-| POST | `/api/v1/auth/register` | Publik | Registrasi akun role panitia |
+| POST | `/api/v1/auth/register` | Publik | Registrasi akun role `panitia_distribusi` |
 | POST | `/api/v1/auth/login` | Publik | Login dan memperoleh JWT |
 
 Contoh registrasi:
@@ -193,10 +193,10 @@ Contoh pendaftaran hewan:
 | Method | Endpoint | Akses |
 |---|---|---|
 | POST | `/api/v1/distributions` | Koordinator wilayah |
-| GET | `/api/v1/distributions` | Admin, koordinator, panitia |
+| GET | `/api/v1/distributions` | Admin, koordinator wilayah, panitia distribusi |
 | PATCH | `/api/v1/distributions/:code/redeem` | Panitia distribusi |
-| PATCH | `/api/v1/distributions/:code/cancel` | Koordinator wilayah |
-| GET | `/api/v1/distributions/:code/logs` | Admin, koordinator, panitia |
+| PATCH | `/api/v1/distributions/:code/cancel` | Admin, koordinator wilayah |
+| GET | `/api/v1/distributions/:code/logs` | Admin, koordinator wilayah, panitia distribusi |
 
 Contoh payload alokasi:
 
@@ -205,18 +205,18 @@ Contoh payload alokasi:
   "animal_id": 1,
   "recipient_nik": "3578123456789012",
   "recipient_name": "Nama Penerima",
-  "recipient_rt": "RT01"
+  "recipient_rt": "001"
 }
 ```
 
-`coordinator_id` ditentukan dari identitas JWT, bukan dipercaya dari request body. Alokasi hanya dapat dilakukan untuk hewan berstatus `slaughtered`, wilayah penerima harus sesuai wilayah koordinator, kuota diperiksa secara transaksional, dan NIK penerima harus unik.
+`coordinator_id` dan `actor_id` ditentukan dari identitas JWT (`user_id`), bukan dipercaya dari request body. Alokasi hanya dapat dilakukan untuk hewan berstatus `slaughtered`, wilayah penerima harus sesuai wilayah koordinator, kuota diperiksa secara transaksional, dan NIK penerima harus unik.
 
 Aturan status kupon:
 - Kupon baru memiliki status `allocated`.
 - Redeem hanya diperbolehkan dari status `allocated`.
 - Cancel hanya diperbolehkan dari status `allocated` dan mengembalikan kuota hewan secara atomik.
 - Setiap perubahan status dicatat di `distribution_logs` dalam transaksi yang sama.
-- NIK penerima disamarkan pada response distribusi untuk seluruh role.
+- `recipient_nik` dimasking (`4 karakter awal + ******** + 4 karakter akhir`) pada response distribusi untuk role non-admin, sedangkan `admin` melihat NIK lengkap.
 
 ### Format Response
 
@@ -235,13 +235,14 @@ Status HTTP mengikuti hasil operasi, misalnya `201` untuk pembuatan, `400` untuk
 
 ## 10. Pengujian dan Quality Gate
 
-Jalankan pemeriksaan lokal:
+Jalankan pemeriksaan kualitas kode dan build lokal:
 
 ```bash
-go test ./...
-go vet ./...
-go build ./...
 gofmt -l .
+go vet ./...
+go test -race -count=1 ./...
+go build ./...
+git diff --check
 ```
 
 Repository integration tests PostgreSQL menggunakan environment variable `TEST_DATABASE_URL`. Contoh:
@@ -254,17 +255,20 @@ TEST_DATABASE_URL="postgres://postgres:postgres@localhost:5432/kurbantrack_test?
 
 GitHub Actions menjalankan PostgreSQL 16 sebagai service, lalu memeriksa dependency, format Go, `go vet`, test dengan race detector, dan build.
 
-Cakupan pengujian saat ini mencakup unit test service, HTTP route test dengan mock repository, serta repository integration test PostgreSQL untuk transaksi, audit log, dan skenario konkurensi. HTTP route tests menggunakan mock; bukan pengujian end-to-end yang menjalankan seluruh HTTP stack terhadap PostgreSQL.
+Catatan jenis pengujian:
+- **Unit & HTTP route/handler test**: menguji logika helper/service serta route/handler menggunakan mock repository; bukan pengujian end-to-end penuh dari HTTP sampai database.
+- **PostgreSQL integration test**: menguji transaksi, audit log, dan konkurensi langsung ke database pengujian (`*_test`).
+- **Pengujian manual API**: verifikasi alur dan respons HTTP secara manual (misalnya lewat Postman) terhadap instance aplikasi yang berjalan.
 
 ## 11. Catatan Keamanan
 
 - Jangan commit `.env`, password, token, atau secret.
 - Gunakan `JWT_SECRET` yang kuat dan berbeda untuk tiap environment.
 - Registrasi publik tidak dapat membuat akun admin atau koordinator.
-- Akses distribusi dibatasi berdasarkan role dan claim wilayah.
-- NIK penerima disamarkan pada response distribusi.
+- Akses distribusi dibatasi berdasarkan role dan claim wilayah (`region_rt`).
+- `recipient_nik` dimasking pada response distribusi untuk role non-admin, sedangkan `actor_id` pada audit log diambil dari JWT.
 - Query database menggunakan parameter dan operasi multi-langkah penting memakai transaksi.
 
 ## 12. Konteks Proyek
 
-Proyek ini dikembangkan untuk keperluan akademik Praktikum Pemrograman Backend Lanjut, Semester 5.
+Proyek ini dikembangkan untuk keperluan akademik Praktikum Pemrograman Backend Lanjut, Semester 5
