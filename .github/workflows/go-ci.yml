@@ -47,7 +47,7 @@ jobs:
           if [ -n "$unformatted" ]; then
             echo "The following Go files are not formatted with gofmt:"
             echo "$unformatted"
-            gofmt -d route/route_test.go
+            gofmt -d .
             exit 1
           fi
 
