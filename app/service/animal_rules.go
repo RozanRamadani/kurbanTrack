@@ -3,6 +3,7 @@ package service
 import (
 	"math"
 	"strings"
+	"unicode/utf8"
 
 	"kurbantrack-backend/app/model"
 )
@@ -15,19 +16,31 @@ func isValidTwoDecimals(val float64) bool {
 
 // ValidateAnimalCreate memvalidasi aturan bisnis untuk pembuatan data hewan baru.
 func ValidateAnimalCreate(req *model.AnimalCreateRequest) error {
-	if strings.TrimSpace(req.Code) == "" {
+	if req == nil {
+		return &ValidationError{Field: "request", Message: "Data request hewan tidak boleh kosong"}
+	}
+
+	code := strings.TrimSpace(req.Code)
+	if code == "" {
 		return &ValidationError{Field: "code", Message: "Kode hewan wajib diisi"}
+	}
+	if utf8.RuneCountInString(code) > 20 {
+		return &ValidationError{Field: "code", Message: "Kode hewan maksimal 20 karakter"}
 	}
 
 	if req.Species != model.SpeciesSapi && req.Species != model.SpeciesKambing && req.Species != model.SpeciesDomba {
 		return &ValidationError{Field: "species", Message: "Spesies hewan harus berupa 'sapi', 'kambing', atau 'domba'"}
 	}
 
-	if strings.TrimSpace(req.SohibulName) == "" {
+	sohibulName := strings.TrimSpace(req.SohibulName)
+	if sohibulName == "" {
 		return &ValidationError{Field: "sohibul_name", Message: "Nama sohibul wajib diisi"}
 	}
+	if utf8.RuneCountInString(sohibulName) > 150 {
+		return &ValidationError{Field: "sohibul_name", Message: "Nama sohibul maksimal 150 karakter"}
+	}
 
-	if req.WeightKg <= 0 {
+	if math.IsNaN(req.WeightKg) || math.IsInf(req.WeightKg, 0) || req.WeightKg <= 0 {
 		return &ValidationError{Field: "weight_kg", Message: "Berat hewan harus lebih besar dari 0"}
 	}
 
@@ -48,19 +61,31 @@ func ValidateAnimalCreate(req *model.AnimalCreateRequest) error {
 
 // ValidateAnimalUpdate memvalidasi aturan bisnis untuk pembaruan data hewan qurban.
 func ValidateAnimalUpdate(req *model.AnimalUpdateRequest, currentAllocated int, activeAllocations int) error {
-	if strings.TrimSpace(req.Code) == "" {
+	if req == nil {
+		return &ValidationError{Field: "request", Message: "Data request hewan tidak boleh kosong"}
+	}
+
+	code := strings.TrimSpace(req.Code)
+	if code == "" {
 		return &ValidationError{Field: "code", Message: "Kode hewan wajib diisi"}
+	}
+	if utf8.RuneCountInString(code) > 20 {
+		return &ValidationError{Field: "code", Message: "Kode hewan maksimal 20 karakter"}
 	}
 
 	if req.Species != model.SpeciesSapi && req.Species != model.SpeciesKambing && req.Species != model.SpeciesDomba {
 		return &ValidationError{Field: "species", Message: "Spesies hewan harus berupa 'sapi', 'kambing', atau 'domba'"}
 	}
 
-	if strings.TrimSpace(req.SohibulName) == "" {
+	sohibulName := strings.TrimSpace(req.SohibulName)
+	if sohibulName == "" {
 		return &ValidationError{Field: "sohibul_name", Message: "Nama sohibul wajib diisi"}
 	}
+	if utf8.RuneCountInString(sohibulName) > 150 {
+		return &ValidationError{Field: "sohibul_name", Message: "Nama sohibul maksimal 150 karakter"}
+	}
 
-	if req.WeightKg <= 0 {
+	if math.IsNaN(req.WeightKg) || math.IsInf(req.WeightKg, 0) || req.WeightKg <= 0 {
 		return &ValidationError{Field: "weight_kg", Message: "Berat hewan harus lebih besar dari 0"}
 	}
 

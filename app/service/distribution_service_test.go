@@ -615,6 +615,8 @@ func TestDistributionService_Create_RepositoryErrors(t *testing.T) {
 	}{
 		{name: "conflict", txErr: repository.ErrConflict, wantStatus: http.StatusConflict},
 		{name: "quota exceeded tx", txErr: repository.ErrQuotaExceeded, wantStatus: http.StatusConflict},
+		{name: "animal not slaughtered tx", txErr: repository.ErrAnimalNotSlaughtered, wantStatus: http.StatusBadRequest},
+		{name: "concurrent conflict tx", txErr: repository.ErrConcurrentConflict, wantStatus: http.StatusConflict},
 		{name: "foreign key violation", txErr: repository.ErrForeignKeyViolation, wantStatus: http.StatusConflict},
 		{name: "constraint violation", txErr: repository.ErrConstraintViolation, wantStatus: http.StatusBadRequest},
 		{name: "internal error", txErr: errors.New("db failure"), wantStatus: http.StatusInternalServerError},
@@ -1190,6 +1192,101 @@ func TestDistributionService_GetLogs_ValidationNotFoundAndRepoErrors(t *testing.
 		}
 		if logRepo.findCalls != 1 {
 			t.Errorf("ekspektasi logRepo.findCalls=1, didapat %d", logRepo.findCalls)
+		}
+	})
+}
+
+func TestDistributionService_Regression_EdgeCasesAndErrorSanitization(t *testing.T) {
+	t.Run("Create over-allocated animal returns 409", func(t *testing.T) {
+		app, distRepo, animalRepo, _ := setupDistributionApp(7, model.RoleKoordinatorWilayah, strPtr("RT01"))
+		animal := seedTestAnimal(animalRepo, model.AnimalStatusSlaughtered, 5, 6) // allocated > estimated
+
+		body, _ := json.Marshal(model.DistributionCreateRequest{
+			AnimalID:      animal.ID,
+			RecipientNIK:  "3201012345678901",
+			RecipientName: "Budi",
+			RecipientRT:   "RT01",
+		})
+		resp := doJSONRequest(t, app, http.MethodPost, "/api/v1/distributions", body)
+		if resp.StatusCode != http.StatusConflict {
+			t.Errorf("ekspektasi 409 saat allocated > estimated, didapat %d", resp.StatusCode)
+		}
+		if distRepo.allocateCalls != 0 {
+			t.Errorf("AllocateCouponTx tidak boleh dipanggil saat kuota terlampaui")
+		}
+	})
+
+	t.Run("Create animal repo generic error returns 500 without leaking DB detail", func(t *testing.T) {
+		app, _, animalRepo, _ := setupDistributionApp(7, model.RoleKoordinatorWilayah, strPtr("RT01"))
+		animalRepo.findErr = errors.New("pgx internal secret host 10.0.0.5 timeout")
+
+		body, _ := json.Marshal(model.DistributionCreateRequest{
+			AnimalID:      1,
+			RecipientNIK:  "3201012345678901",
+			RecipientName: "Budi",
+			RecipientRT:   "RT01",
+		})
+		resp := doJSONRequest(t, app, http.MethodPost, "/api/v1/distributions", body)
+		if resp.StatusCode != http.StatusInternalServerError {
+			t.Fatalf("ekspektasi 500, didapat %d", resp.StatusCode)
+		}
+		rawBody, _ := io.ReadAll(resp.Body)
+		if strings.Contains(string(rawBody), "10.0.0.5") || strings.Contains(string(rawBody), "pgx") {
+			t.Errorf("response 500 tidak boleh membocorkan detail internal DB: %s", string(rawBody))
+		}
+	})
+
+	t.Run("FindAll unauthenticated and invalid role return 401", func(t *testing.T) {
+		appNoAuth, _, _, _ := setupDistributionApp(0, model.RoleAdmin, nil)
+		if resp := doJSONRequest(t, appNoAuth, http.MethodGet, "/api/v1/distributions", nil); resp.StatusCode != http.StatusUnauthorized {
+			t.Errorf("missing actor: ekspektasi 401, didapat %d", resp.StatusCode)
+		}
+
+		appInvalidRole, _, _, _ := setupDistributionApp(1, "unknown_role", nil)
+		if resp := doJSONRequest(t, appInvalidRole, http.MethodGet, "/api/v1/distributions", nil); resp.StatusCode != http.StatusUnauthorized {
+			t.Errorf("invalid role: ekspektasi 401, didapat %d", resp.StatusCode)
+		}
+	})
+
+	t.Run("FindAllByRegionRT repo error returns 500 without leaking DB detail", func(t *testing.T) {
+		app, distRepo, _, _ := setupDistributionApp(4, model.RoleKoordinatorWilayah, strPtr("RT01"))
+		distRepo.findErr = errors.New("pq: fatal internal database error")
+
+		resp := doJSONRequest(t, app, http.MethodGet, "/api/v1/distributions", nil)
+		if resp.StatusCode != http.StatusInternalServerError {
+			t.Fatalf("ekspektasi 500, didapat %d", resp.StatusCode)
+		}
+		rawBody, _ := io.ReadAll(resp.Body)
+		if strings.Contains(string(rawBody), "pq:") {
+			t.Errorf("response 500 tidak boleh membocorkan detail internal DB: %s", string(rawBody))
+		}
+	})
+
+	t.Run("Redeem concurrent conflict returns 409", func(t *testing.T) {
+		app, distRepo, animalRepo, _ := setupDistributionApp(5, model.RolePanitiaDistribusi, strPtr("RT01"))
+		animal := seedTestAnimal(animalRepo, model.AnimalStatusSlaughtered, 10, 1)
+		seedTestDistribution(distRepo, animal.ID, "KBN-CONC-R", "1234567890123456", "RT01", model.DistributionStatusAllocated)
+		distRepo.redeemErr = repository.ErrConcurrentConflict
+
+		resp := doJSONRequest(t, app, http.MethodPatch, "/api/v1/distributions/KBN-CONC-R/redeem", nil)
+		if resp.StatusCode != http.StatusConflict {
+			t.Errorf("Redeem ErrConcurrentConflict: ekspektasi 409, didapat %d", resp.StatusCode)
+		}
+	})
+
+	t.Run("Cancel concurrent conflict returns 409 and constraint violation returns 400", func(t *testing.T) {
+		app, distRepo, animalRepo, _ := setupDistributionApp(3, model.RoleKoordinatorWilayah, strPtr("RT01"))
+		animal := seedTestAnimal(animalRepo, model.AnimalStatusSlaughtered, 10, 1)
+		seedTestDistribution(distRepo, animal.ID, "KBN-CONC-C", "1234567890123456", "RT01", model.DistributionStatusAllocated)
+
+		distRepo.cancelErr = repository.ErrConcurrentConflict
+		if resp := doJSONRequest(t, app, http.MethodPatch, "/api/v1/distributions/KBN-CONC-C/cancel", nil); resp.StatusCode != http.StatusConflict {
+			t.Errorf("Cancel ErrConcurrentConflict: ekspektasi 409, didapat %d", resp.StatusCode)
+		}
+
+		distRepo.cancelErr = repository.ErrConstraintViolation
+		if resp := doJSONRequest(t, app, http.MethodPatch, "/api/v1/distributions/KBN-CONC-C/cancel", nil); resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("Cancel ErrConstraintViolation: ekspektasi 400, didapat %d", resp.StatusCode)
 		}
 	})
 }
