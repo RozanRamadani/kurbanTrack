@@ -571,6 +571,15 @@ func TestAuthService_RegisterUser_EmailFormatValidation(t *testing.T) {
 		{name: "whitespace internal di local-part", email: "far is@example.com"},
 		{name: "whitespace internal di domain", email: "faris@exa mple.com"},
 		{name: "tanda @ ganda", email: "faris@@example.com"},
+		{name: "underscore pada domain", email: "faris@example_test.com"},
+		{name: "underscore di tengah label domain", email: "faris@exa_mple.com"},
+		{name: "karakter ilegal tanda seru pada domain", email: "faris@exam!ple.com"},
+		{name: "karakter ilegal pagar pada domain", email: "faris@example#.com"},
+		{name: "karakter ilegal dolar pada domain", email: "faris@example$.com"},
+		{name: "hyphen di awal label domain", email: "faris@-example.com"},
+		{name: "hyphen di akhir label domain", email: "faris@example-.com"},
+		{name: "label domain melebihi 63 karakter", email: "faris@" + strings.Repeat("a", 64) + ".com"},
+		{name: "karakter non-ASCII pada domain", email: "faris@exämple.com"},
 	}
 
 	for _, tc := range invalidEmails {
@@ -614,6 +623,10 @@ func TestAuthService_RegisterUser_EmailFormatValidation(t *testing.T) {
 		{name: "angka dan multi-level TLD", inputEmail: "faris123@example.co.id", expectedEmail: "faris123@example.co.id"},
 		{name: "plus addressing", inputEmail: "faris+test@example.com", expectedEmail: "faris+test@example.com"},
 		{name: "trim dan lowercase tetap bekerja", inputEmail: "  Faris.Sabiq@Example.COM  ", expectedEmail: "faris.sabiq@example.com"},
+		{name: "subdomain dengan hyphen", inputEmail: "faris@sub-domain.example.com", expectedEmail: "faris@sub-domain.example.com"},
+		{name: "domain alfanumerik multi-level TLD", inputEmail: "faris123@domain123.co.id", expectedEmail: "faris123@domain123.co.id"},
+		{name: "domain dengan hyphen dan angka", inputEmail: "faris@example-123.com", expectedEmail: "faris@example-123.com"},
+		{name: "label domain tepat 63 karakter", inputEmail: "faris@" + strings.Repeat("a", 63) + ".com", expectedEmail: "faris@" + strings.Repeat("a", 63) + ".com"},
 	}
 
 	for _, tc := range validEmails {
@@ -681,6 +694,8 @@ func TestAuthService_RegisterHTTP_EmailFormatValidation(t *testing.T) {
 		"faris@.com",
 		"Faris <faris@example.com>",
 		"far is@example.com",
+		"faris@example_test.com",
+		"faris@exämple.com",
 	}
 
 	for _, email := range invalidEmails {
