@@ -165,8 +165,11 @@ func (s *authService) Register(c *fiber.Ctx) error {
 		)
 	}
 
-	// Pencegahan Privilege Escalation: Registrasi publik mandiri selalu diberikan role default paling terbatas (Panitia Distribusi)
+	// Pencegahan Privilege Escalation & Self-Assigned Region:
+	// Registrasi publik mandiri selalu diberikan role default paling terbatas (Panitia Distribusi)
+	// dan tidak diperbolehkan menetapkan wilayah akses (region_rt) sendiri.
 	req.Role = model.RolePanitiaDistribusi
+	req.RegionRT = nil
 
 	res, err := s.RegisterUser(c.Context(), &req)
 	if err != nil {
