@@ -55,14 +55,12 @@ jobs:
             psql -U postgres -d kurbantrack_demo -v ON_ERROR_STOP=1 \
             < scripts/seed_demo.sql
 
-          docker exec kurbantrack-postgres14 psql -U postgres -d kurbantrack_demo \
+          counts_ok="$(docker exec kurbantrack-postgres14 psql -U postgres -d kurbantrack_demo \
             -v ON_ERROR_STOP=1 -Atc "
-              SELECT CASE
-                WHEN (SELECT COUNT(*) FROM users) = 4
+              SELECT (SELECT COUNT(*) FROM users) = 4
                  AND (SELECT COUNT(*) FROM animals) = 3
                  AND (SELECT COUNT(*) FROM distributions) = 3
-                 AND (SELECT COUNT(*) FROM distribution_logs) = 5
-                THEN 'PostgreSQL 14 seed compatibility: PASS'
-                ELSE 1/0::text
-              END;
-            "
+                 AND (SELECT COUNT(*) FROM distribution_logs) = 5;
+            ")"
+          test "$counts_ok" = "t"
+          echo "PostgreSQL 14 seed compatibility: PASS"
