@@ -3,7 +3,9 @@ package service
 import (
 	"context"
 	"errors"
+	"net/mail"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"kurbantrack-backend/app/model"
@@ -35,6 +37,73 @@ type authService struct {
 // NewAuthService menginisialisasi AuthService dengan dependency injection UserRepository.
 func NewAuthService(userRepo repository.UserRepository) AuthService {
 	return &authService{userRepo: userRepo}
+}
+
+const maxDomainLabelLength = 63
+
+// isValidDomainLabel memvalidasi satu label hostname DNS (RFC 1035/1123):
+// panjang 1..63, hanya berisi huruf ASCII (a-z, A-Z), angka (0-9), atau hyphen (-),
+// serta tidak diawali atau diakhiri hyphen.
+func isValidDomainLabel(label string) bool {
+	if len(label) == 0 || len(label) > maxDomainLabelLength {
+		return false
+	}
+	if label[0] == '-' || label[len(label)-1] == '-' {
+		return false
+	}
+	for _, r := range label {
+		isLetter := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
+		isDigit := r >= '0' && r <= '9'
+		if !isLetter && !isDigit && r != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+// isValidEmail memvalidasi sintaks alamat email biasa (tanpa display name, komentar, atau whitespace).
+func isValidEmail(email string) bool {
+	if email == "" {
+		return false
+	}
+	for _, r := range email {
+		if unicode.IsSpace(r) {
+			return false
+		}
+	}
+
+	addr, err := mail.ParseAddress(email)
+	if err != nil || addr.Name != "" || addr.Address != email {
+		return false
+	}
+
+	if strings.Count(email, "@") != 1 {
+		return false
+	}
+
+	parts := strings.SplitN(email, "@", 2)
+	local, domain := parts[0], parts[1]
+	if local == "" || domain == "" {
+		return false
+	}
+	if strings.HasPrefix(local, ".") || strings.HasSuffix(local, ".") || strings.Contains(local, "..") {
+		return false
+	}
+	if !strings.Contains(domain, ".") || strings.HasPrefix(domain, ".") || strings.HasSuffix(domain, ".") || strings.Contains(domain, "..") {
+		return false
+	}
+
+	labels := strings.Split(domain, ".")
+	for _, label := range labels {
+		if !isValidDomainLabel(label) {
+			return false
+		}
+	}
+	if len(labels[len(labels)-1]) < 2 {
+		return false
+	}
+
+	return true
 }
 
 // ----------------------------------------------------------------------------
@@ -70,6 +139,13 @@ func (s *authService) RegisterUser(ctx context.Context, req *model.UserCreateReq
 		return nil, &ValidationError{
 			Field:   "email",
 			Message: "Email maksimal 100 karakter",
+		}
+	}
+
+	if !isValidEmail(email) {
+		return nil, &ValidationError{
+			Field:   "email",
+			Message: "Format email tidak valid",
 		}
 	}
 
