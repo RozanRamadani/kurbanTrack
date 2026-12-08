@@ -24,8 +24,11 @@ Acuan aturan teknis tetap [AGENTS.md](../AGENTS.md), sedangkan alur kontribusi &
 ## 2. Prasyarat
 
 - **Go** sesuai [go.mod](../go.mod).
-- **PostgreSQL** 14+ (direkomendasikan 16) yang aktif di `DB_HOST:DB_PORT`.
+- **PostgreSQL Server** 14+ yang aktif di `DB_HOST:DB_PORT` (PostgreSQL 16 direkomendasikan).
+- **psql Client** 14+; gunakan versi client yang sama atau lebih baru daripada server bila memungkinkan.
 - Tool CLI: `psql`, `pg_isready`, `curl`, `jq`.
+
+Seed demo menggunakan pernyataan SQL PostgreSQL standar dan diuji pada PostgreSQL/psql 14. CI menjalankan migrasi serta seed terhadap PostgreSQL 14 untuk menjaga kompatibilitas minimum tersebut.
 - Dua database terpisah:
   - `kurbantrack_demo` — dipakai backend untuk demo/presentasi.
   - `kurbantrack_test` — **hanya** untuk integration test (test ini melakukan `DROP SCHEMA` dan `TRUNCATE`, sehingga nama database **wajib** berakhiran `_test`).
@@ -153,7 +156,7 @@ Tidak membutuhkan backend yang berjalan. Prasyarat: Go toolchain, `git`, Postgre
 
 | Tahap | Isi | Kriteria lulus |
 | :---: | :--- | :--- |
-| 1 | Static & hygiene: `gofmt -l .`, `go vet ./...`, `git diff --check` | `gofmt` tidak mengeluarkan file, vet bersih, diff bersih |
+| 1 | Static & hygiene: `bash -n` untuk kedua script, `gofmt -l .`, `go vet ./...`, `git diff --check` | Sintaks Bash valid, `gofmt` tidak mengeluarkan file, vet bersih, diff bersih |
 | 2 | Unit & HTTP handler test tanpa DB: `TEST_DATABASE_URL="" go test -race -count=1 ./...` | Seluruh unit/mock service/handler test lulus dengan race detector; integration test otomatis di-skip |
 | 3 | Integration & concurrency PostgreSQL: `go test -v -race -count=1 -run TestDistributionRepository_Integration ./app/repository/...` dan `go test -v -race -count=3 -run TestDistributionRepository_Concurrency ./app/repository/...` | Migrasi fresh + audit log lulus; konkurensi konsisten 3× berturut-turut |
 | 4 | Compilation check: `go build -o /tmp/kurbantrack_test_bin .` lalu hapus binary | Build sukses dan `/tmp` bersih |
