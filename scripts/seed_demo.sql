@@ -1,10 +1,13 @@
-TRUNCATE TABLE distribution_logs, distributions, animals, users RESTART IDENTITY CASCADE;
-
 --
 -- PostgreSQL database dump
 --
 
 \restrict ou0mnFbxYKoVsNFzMw8UjlL2cQss5vCES8kswEgdDrKNSUubTZEYWeKCHZLLNX0
+
+BEGIN;
+
+-- Reset baseline demo di dalam transaksi yang sama agar seluruh seed bersifat all-or-nothing.
+TRUNCATE TABLE distribution_logs, distributions, animals, users RESTART IDENTITY CASCADE;
 
 -- Dumped from database version 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1)
 -- Dumped by pg_dump version 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1)
@@ -90,6 +93,8 @@ SELECT pg_catalog.setval('public.users_id_seq', 4, true);
 --
 -- PostgreSQL database dump complete
 --
+
+COMMIT;
 
 \unrestrict ou0mnFbxYKoVsNFzMw8UjlL2cQss5vCES8kswEgdDrKNSUubTZEYWeKCHZLLNX0
 

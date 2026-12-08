@@ -104,7 +104,7 @@ cleanup() {
     if [[ "${NEEDS_RESTORE}" -eq 1 ]]; then
         printf '\n'
         warn "[WARN] Pengujian berhenti sebelum Tahap 5 — memulihkan baseline ${DB_NAME} agar siap presentasi..."
-        if "${PSQL_BASE[@]}" -q -f "${SEED_FILE}" >/dev/null 2>&1; then
+        if "${PSQL_BASE[@]}" -v ON_ERROR_STOP=1 -q -f "${SEED_FILE}" >/dev/null 2>&1; then
             ok "[PASS] Baseline demo dipulihkan otomatis."
         else
             printf '%s\n' "${COLOR_RED}[FAIL] Gagal memulihkan baseline otomatis. Jalankan manual: psql -f ${SEED_FILE}${COLOR_RESET}" >&2
@@ -138,7 +138,7 @@ fi
 passed "DB_NAME=${DB_NAME} sesuai target demo"
 
 export PGPASSWORD="${DB_PASSWORD}"
-PSQL_BASE=(psql -h "${DB_HOST}" -p "${DB_PORT}" -U "${DB_USER}" -d "${DB_NAME}" -v ON_ERROR_STOP=1)
+PSQL_BASE=(psql -h "${DB_HOST}" -p "${DB_PORT}" -U "${DB_USER}" -d "${DB_NAME}")
 
 info ">>> cek PostgreSQL aktif (${DB_HOST}:${DB_PORT})"
 if command -v pg_isready >/dev/null 2>&1; then
@@ -154,15 +154,17 @@ info ">>> pastikan skema database demo tersedia"
 TABLES_PRESENT="$("${PSQL_BASE[@]}" -Atc "SELECT to_regclass('public.animals') IS NOT NULL AND to_regclass('public.distributions') IS NOT NULL")"
 if [[ "${TABLES_PRESENT}" != "t" ]]; then
     warn "[WARN] Skema demo belum lengkap — menerapkan ${MIGRATION_FILE}"
-    "${PSQL_BASE[@]}" -q -f "${MIGRATION_FILE}" >/dev/null
+    "${PSQL_BASE[@]}" -v ON_ERROR_STOP=1 -q -f "${MIGRATION_FILE}" >/dev/null
     passed "migrasi ${MIGRATION_FILE} diterapkan"
 else
     passed "skema database demo sudah tersedia"
 fi
 
 info ">>> reset baseline demo via ${SEED_FILE}"
-"${PSQL_BASE[@]}" -q -f "${SEED_FILE}" >/dev/null
+# NEEDS_RESTORE diset SEBELUM seed dijalankan: bila seed gagal di tengah jalan,
+# trap EXIT tetap berupaya memulihkan baseline demo.
 NEEDS_RESTORE=1
+"${PSQL_BASE[@]}" -v ON_ERROR_STOP=1 -q -f "${SEED_FILE}" >/dev/null
 passed "seed baseline demo berhasil dimuat (4 user, 3 hewan, 3 kupon)"
 
 API_BASE="http://127.0.0.1:${APP_PORT}/api/v1"
@@ -422,7 +424,7 @@ PASSED_STAGES+=("Tahap 4 — Konsistensi Kuota PostgreSQL")
 stage "TAHAP 5 — CLEANUP / RESTORE BASELINE DEMO"
 
 info ">>> memuat ulang ${SEED_FILE} agar ${DB_NAME} siap presentasi"
-"${PSQL_BASE[@]}" -q -f "${SEED_FILE}" >/dev/null
+"${PSQL_BASE[@]}" -v ON_ERROR_STOP=1 -q -f "${SEED_FILE}" >/dev/null
 NEEDS_RESTORE=0
 passed "baseline demo dipulihkan"
 
