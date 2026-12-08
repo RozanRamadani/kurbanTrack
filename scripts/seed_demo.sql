@@ -2,15 +2,14 @@
 -- PostgreSQL database dump
 --
 
-\restrict ou0mnFbxYKoVsNFzMw8UjlL2cQss5vCES8kswEgdDrKNSUubTZEYWeKCHZLLNX0
 
 BEGIN;
 
 -- Reset baseline demo di dalam transaksi yang sama agar seluruh seed bersifat all-or-nothing.
 TRUNCATE TABLE distribution_logs, distributions, animals, users RESTART IDENTITY CASCADE;
 
--- Dumped from database version 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1)
--- Dumped by pg_dump version 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1)
+-- Portable SQL seed: standard PostgreSQL statements, compatible with PostgreSQL/psql 14+.
+-- Keep this file free of pg_dump-version-specific psql meta-commands.
 
 SET statement_timeout = 0;
 SET lock_timeout = 0;
@@ -96,5 +95,4 @@ SELECT pg_catalog.setval('public.users_id_seq', 4, true);
 
 COMMIT;
 
-\unrestrict ou0mnFbxYKoVsNFzMw8UjlL2cQss5vCES8kswEgdDrKNSUubTZEYWeKCHZLLNX0
 
