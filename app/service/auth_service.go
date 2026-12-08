@@ -32,6 +32,28 @@ func NewAuthService(userRepo repository.UserRepository) AuthService {
 	return &authService{userRepo: userRepo}
 }
 
+const maxDomainLabelLength = 63
+
+// isValidDomainLabel memvalidasi satu label hostname DNS (RFC 1035/1123):
+// panjang 1..63, hanya berisi huruf ASCII (a-z, A-Z), angka (0-9), atau hyphen (-),
+// serta tidak diawali atau diakhiri hyphen.
+func isValidDomainLabel(label string) bool {
+	if len(label) == 0 || len(label) > maxDomainLabelLength {
+		return false
+	}
+	if label[0] == '-' || label[len(label)-1] == '-' {
+		return false
+	}
+	for _, r := range label {
+		isLetter := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
+		isDigit := r >= '0' && r <= '9'
+		if !isLetter && !isDigit && r != '-' {
+			return false
+		}
+	}
+	return true
+}
+
 // isValidEmail memvalidasi sintaks alamat email biasa (tanpa display name, komentar, atau whitespace).
 func isValidEmail(email string) bool {
 	if email == "" {
@@ -66,7 +88,7 @@ func isValidEmail(email string) bool {
 
 	labels := strings.Split(domain, ".")
 	for _, label := range labels {
-		if label == "" || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+		if !isValidDomainLabel(label) {
 			return false
 		}
 	}
