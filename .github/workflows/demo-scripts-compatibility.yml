@@ -1,0 +1,66 @@
+name: Demo Scripts Compatibility
+
+on:
+  pull_request:
+    paths:
+      - "scripts/**"
+      - "migrations/**"
+      - "docs/DEMO_DATABASE_RUNBOOK.md"
+      - ".github/workflows/demo-scripts-compatibility.yml"
+  push:
+    branches:
+      - main
+
+jobs:
+  bash-and-postgres-14:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate Bash syntax
+        run: bash -n scripts/test_db_and_code.sh scripts/test_demo_e2e.sh
+
+      - name: Start PostgreSQL 14
+        run: |
+          docker run --detach --name kurbantrack-postgres14 \
+            --env POSTGRES_PASSWORD=ci_password \
+            postgres:14
+
+      - name: Apply migration and execute demo seed with psql 14
+        run: |
+          cleanup() {
+            docker rm --force kurbantrack-postgres14 >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          for attempt in $(seq 1 30); do
+            if docker exec kurbantrack-postgres14 pg_isready -U postgres >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          docker exec kurbantrack-postgres14 pg_isready -U postgres
+
+          docker exec kurbantrack-postgres14 createdb -U postgres kurbantrack_demo
+          docker exec --interactive kurbantrack-postgres14 \
+            psql -U postgres -d kurbantrack_demo -v ON_ERROR_STOP=1 \
+            < migrations/001_init_schema.sql
+
+          # Run twice to verify the seed remains repeatable on the minimum supported version.
+          docker exec --interactive kurbantrack-postgres14 \
+            psql -U postgres -d kurbantrack_demo -v ON_ERROR_STOP=1 \
+            < scripts/seed_demo.sql
+          docker exec --interactive kurbantrack-postgres14 \
+            psql -U postgres -d kurbantrack_demo -v ON_ERROR_STOP=1 \
+            < scripts/seed_demo.sql
+
+          counts_ok="$(docker exec kurbantrack-postgres14 psql -U postgres -d kurbantrack_demo \
+            -v ON_ERROR_STOP=1 -Atc "
+              SELECT (SELECT COUNT(*) FROM users) = 4
+                 AND (SELECT COUNT(*) FROM animals) = 3
+                 AND (SELECT COUNT(*) FROM distributions) = 3
+                 AND (SELECT COUNT(*) FROM distribution_logs) = 5;
+            ")"
+          test "$counts_ok" = "t"
+          echo "PostgreSQL 14 seed compatibility: PASS"
