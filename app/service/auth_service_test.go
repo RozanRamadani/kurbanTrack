@@ -23,6 +23,7 @@ import (
 type mockUserRepoForServiceTest struct {
 	users          map[int]*model.User
 	nextID         int
+	createCalls    int
 	createErr      error
 	findByEmailErr error
 }
@@ -35,6 +36,7 @@ func newMockUserRepoForServiceTest() *mockUserRepoForServiceTest {
 }
 
 func (m *mockUserRepoForServiceTest) Create(ctx context.Context, user *model.User) error {
+	m.createCalls++
 	if m.createErr != nil {
 		return m.createErr
 	}
@@ -549,4 +551,219 @@ func TestAuthService_RegisterHTTP_PasswordExceeds72Bytes_Returns400(t *testing.T
 	if validResp.StatusCode != http.StatusCreated {
 		t.Errorf("Ekspektasi HTTP 201 Created untuk password 72 byte, didapat %d", validResp.StatusCode)
 	}
+}
+
+func TestAuthService_RegisterUser_EmailFormatValidation(t *testing.T) {
+	invalidEmails := []struct {
+		name  string
+		email string
+	}{
+		{name: "teks biasa tanpa @", email: "bukan-format-email"},
+		{name: "domain kosong", email: "faris@"},
+		{name: "local-part kosong", email: "@example.com"},
+		{name: "domain diawali titik", email: "faris@.com"},
+		{name: "domain diakhiri titik", email: "faris@example."},
+		{name: "domain mengandung titik ganda", email: "faris@example..com"},
+		{name: "domain tanpa TLD", email: "faris@localhost"},
+		{name: "dengan display name", email: "Faris <faris@example.com>"},
+		{name: "dengan angle brackets", email: "<faris@example.com>"},
+		{name: "dengan komentar RFC", email: "faris@example.com (Faris)"},
+		{name: "whitespace internal di local-part", email: "far is@example.com"},
+		{name: "whitespace internal di domain", email: "faris@exa mple.com"},
+		{name: "tanda @ ganda", email: "faris@@example.com"},
+	}
+
+	for _, tc := range invalidEmails {
+		t.Run("invalid/"+tc.name, func(t *testing.T) {
+			repo := newMockUserRepoForServiceTest()
+			svc := service.NewAuthService(repo)
+
+			_, err := svc.RegisterUser(context.Background(), &model.UserCreateRequest{
+				Name:     "Faris Tester",
+				Email:    tc.email,
+				Password: "password123",
+				Role:     model.RolePanitiaDistribusi,
+			})
+			if err == nil {
+				t.Fatalf("RegisterUser seharusnya menolak email tidak valid %q", tc.email)
+			}
+
+			var valErr *service.ValidationError
+			if !errors.As(err, &valErr) {
+				t.Fatalf("Ekspektasi ValidationError, didapat %T (%v)", err, err)
+			}
+			if valErr.Field != "email" {
+				t.Errorf("Ekspektasi field 'email', didapat %q", valErr.Field)
+			}
+			if repo.createCalls != 0 {
+				t.Errorf("Repository Create tidak boleh dipanggil untuk email tidak valid, dipanggil %d kali", repo.createCalls)
+			}
+			if len(repo.users) != 0 {
+				t.Errorf("Tidak boleh ada user tersimpan untuk email tidak valid, jumlah=%d", len(repo.users))
+			}
+		})
+	}
+
+	validEmails := []struct {
+		name          string
+		inputEmail    string
+		expectedEmail string
+	}{
+		{name: "standar .com", inputEmail: "faris@example.com", expectedEmail: "faris@example.com"},
+		{name: "titik di local-part", inputEmail: "faris.sabiq@example.com", expectedEmail: "faris.sabiq@example.com"},
+		{name: "angka dan multi-level TLD", inputEmail: "faris123@example.co.id", expectedEmail: "faris123@example.co.id"},
+		{name: "plus addressing", inputEmail: "faris+test@example.com", expectedEmail: "faris+test@example.com"},
+		{name: "trim dan lowercase tetap bekerja", inputEmail: "  Faris.Sabiq@Example.COM  ", expectedEmail: "faris.sabiq@example.com"},
+	}
+
+	for _, tc := range validEmails {
+		t.Run("valid/"+tc.name, func(t *testing.T) {
+			repo := newMockUserRepoForServiceTest()
+			svc := service.NewAuthService(repo)
+
+			res, err := svc.RegisterUser(context.Background(), &model.UserCreateRequest{
+				Name:     "Faris Valid",
+				Email:    tc.inputEmail,
+				Password: "password123",
+				Role:     model.RolePanitiaDistribusi,
+			})
+			if err != nil {
+				t.Fatalf("RegisterUser gagal untuk email valid %q: %v", tc.inputEmail, err)
+			}
+			if repo.createCalls != 1 {
+				t.Errorf("Ekspektasi repo.Create dipanggil 1 kali, didapat %d", repo.createCalls)
+			}
+			if res.Email != tc.expectedEmail {
+				t.Errorf("Ekspektasi normalized email %q, didapat %q", tc.expectedEmail, res.Email)
+			}
+		})
+	}
+
+	// Regression: provisioning internal dengan role & region_rt serta login tetap berfungsi normal
+	t.Run("regression/internal provisioning and login", func(t *testing.T) {
+		t.Setenv("JWT_SECRET", "test-secret-key-for-auth-tests")
+		repo := newMockUserRepoForServiceTest()
+		svc := service.NewAuthService(repo)
+		rt01 := "RT01"
+
+		res, err := svc.RegisterUser(context.Background(), &model.UserCreateRequest{
+			Name:     "Koordinator RT01",
+			Email:    "koord.rt01@example.co.id",
+			Password: "password123",
+			Role:     model.RoleKoordinatorWilayah,
+			RegionRT: &rt01,
+		})
+		if err != nil {
+			t.Fatalf("RegisterUser internal gagal: %v", err)
+		}
+		if res.Role != model.RoleKoordinatorWilayah || res.RegionRT == nil || *res.RegionRT != rt01 {
+			t.Fatalf("Data provisioning internal tidak sesuai: %+v", res)
+		}
+
+		loginRes, err := svc.LoginUser(context.Background(), &model.UserLoginRequest{
+			Email:    "koord.rt01@example.co.id",
+			Password: "password123",
+		})
+		if err != nil {
+			t.Fatalf("LoginUser gagal: %v", err)
+		}
+		if loginRes.Token == "" {
+			t.Error("Token JWT tidak boleh kosong")
+		}
+	})
+}
+
+func TestAuthService_RegisterHTTP_EmailFormatValidation(t *testing.T) {
+	invalidEmails := []string{
+		"bukan-format-email",
+		"faris@",
+		"@example.com",
+		"faris@.com",
+		"Faris <faris@example.com>",
+		"far is@example.com",
+	}
+
+	for _, email := range invalidEmails {
+		t.Run("invalid/"+email, func(t *testing.T) {
+			repo := newMockUserRepoForServiceTest()
+			svc := service.NewAuthService(repo)
+
+			app := fiber.New()
+			app.Post("/api/v1/auth/register", svc.Register)
+
+			payload, _ := json.Marshal(model.UserCreateRequest{
+				Name:     "Tester HTTP",
+				Email:    email,
+				Password: "password123",
+			})
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/register", bytes.NewReader(payload))
+			req.Header.Set("Content-Type", "application/json")
+
+			resp, err := app.Test(req, -1)
+			if err != nil {
+				t.Fatalf("app.Test gagal: %v", err)
+			}
+			defer resp.Body.Close()
+
+			if resp.StatusCode != http.StatusBadRequest {
+				t.Errorf("Ekspektasi HTTP 400 Bad Request untuk %q, didapat %d", email, resp.StatusCode)
+			}
+
+			var body struct {
+				Success bool                   `json:"success"`
+				Message string                 `json:"message"`
+				Error   map[string]interface{} `json:"error"`
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+				t.Fatalf("Gagal decode response JSON: %v", err)
+			}
+			if body.Success {
+				t.Error("Ekspektasi success=false")
+			}
+			if body.Error["field"] != "email" {
+				t.Errorf("Ekspektasi error.field='email', didapat %v", body.Error["field"])
+			}
+			if repo.createCalls != 0 || len(repo.users) != 0 {
+				t.Errorf("User tidak boleh tersimpan untuk email tidak valid (createCalls=%d, users=%d)", repo.createCalls, len(repo.users))
+			}
+		})
+	}
+
+	t.Run("valid email returns 201 and enforces panitia_distribusi role", func(t *testing.T) {
+		repo := newMockUserRepoForServiceTest()
+		svc := service.NewAuthService(repo)
+
+		app := fiber.New()
+		app.Post("/api/v1/auth/register", svc.Register)
+
+		payload, _ := json.Marshal(model.UserCreateRequest{
+			Name:     "Faris Valid HTTP",
+			Email:    "faris+test@example.com",
+			Password: "password123",
+			Role:     model.RoleAdmin,
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/register", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+
+		resp, err := app.Test(req, -1)
+		if err != nil {
+			t.Fatalf("app.Test gagal: %v", err)
+		}
+		defer resp.Body.Close()
+
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("Ekspektasi HTTP 201 Created, didapat %d", resp.StatusCode)
+		}
+		if repo.createCalls != 1 {
+			t.Errorf("Ekspektasi repo.Create dipanggil 1 kali, didapat %d", repo.createCalls)
+		}
+
+		stored, err := repo.FindByEmail(context.Background(), "faris+test@example.com")
+		if err != nil {
+			t.Fatalf("User seharusnya tersimpan di repository: %v", err)
+		}
+		if stored.Role != model.RolePanitiaDistribusi {
+			t.Errorf("Ekspektasi role public registration tetap %q, didapat %q", model.RolePanitiaDistribusi, stored.Role)
+		}
+	})
 }
