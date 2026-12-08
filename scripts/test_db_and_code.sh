@@ -80,6 +80,11 @@ db_name_from_url() {
 # ----------------------------------------------------------------------------
 stage "TAHAP 1 — STATIC & HYGIENE CHECK"
 
+info ">>> bash -n scripts/test_db_and_code.sh scripts/test_demo_e2e.sh"
+bash -n scripts/test_db_and_code.sh scripts/test_demo_e2e.sh
+ok "[PASS] Sintaks kedua Bash script valid"
+PASSED_STAGES+=("Bash Syntax Check")
+
 info ">>> gofmt -l ."
 unformatted="$(gofmt -l .)"
 if [[ -n "${unformatted}" ]]; then
