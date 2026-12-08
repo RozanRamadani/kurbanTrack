@@ -6,12 +6,19 @@ import (
 	"net/mail"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"kurbantrack-backend/app/model"
 	"kurbantrack-backend/app/repository"
 	"kurbantrack-backend/helper"
 
 	"github.com/gofiber/fiber/v2"
+)
+
+const (
+	maxUserNameLength     = 100
+	maxUserEmailLength    = 100
+	maxUserRegionRTLength = 10
 )
 
 // AuthService mendefinisikan interface bisnis dan HTTP-facing untuk autentikasi pengguna.
@@ -121,6 +128,20 @@ func (s *authService) RegisterUser(ctx context.Context, req *model.UserCreateReq
 		}
 	}
 
+	if utf8.RuneCountInString(name) > maxUserNameLength {
+		return nil, &ValidationError{
+			Field:   "name",
+			Message: "Nama maksimal 100 karakter",
+		}
+	}
+
+	if utf8.RuneCountInString(email) > maxUserEmailLength {
+		return nil, &ValidationError{
+			Field:   "email",
+			Message: "Email maksimal 100 karakter",
+		}
+	}
+
 	if !isValidEmail(email) {
 		return nil, &ValidationError{
 			Field:   "email",
@@ -132,6 +153,20 @@ func (s *authService) RegisterUser(ctx context.Context, req *model.UserCreateReq
 		return nil, &ValidationError{
 			Field:   "password",
 			Message: "Password maksimal 72 byte",
+		}
+	}
+
+	var regionRT *string
+	if req.RegionRT != nil {
+		trimmedRegion := strings.TrimSpace(*req.RegionRT)
+		if utf8.RuneCountInString(trimmedRegion) > maxUserRegionRTLength {
+			return nil, &ValidationError{
+				Field:   "region_rt",
+				Message: "Wilayah RT maksimal 10 karakter",
+			}
+		}
+		if trimmedRegion != "" {
+			regionRT = &trimmedRegion
 		}
 	}
 
@@ -163,7 +198,7 @@ func (s *authService) RegisterUser(ctx context.Context, req *model.UserCreateReq
 		Email:        email,
 		PasswordHash: hashed,
 		Role:         role,
-		RegionRT:     req.RegionRT,
+		RegionRT:     regionRT,
 	}
 
 	if err := s.userRepo.Create(ctx, user); err != nil {
@@ -241,8 +276,11 @@ func (s *authService) Register(c *fiber.Ctx) error {
 		)
 	}
 
-	// Pencegahan Privilege Escalation: Registrasi publik mandiri selalu diberikan role default paling terbatas (Panitia Distribusi)
+	// Pencegahan Privilege Escalation & Self-Assigned Region:
+	// Registrasi publik mandiri selalu diberikan role default paling terbatas (Panitia Distribusi)
+	// dan tidak diperbolehkan menetapkan wilayah akses (region_rt) sendiri.
 	req.Role = model.RolePanitiaDistribusi
+	req.RegionRT = nil
 
 	res, err := s.RegisterUser(c.Context(), &req)
 	if err != nil {
