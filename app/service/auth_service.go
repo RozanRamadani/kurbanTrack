@@ -3,7 +3,9 @@ package service
 import (
 	"context"
 	"errors"
+	"net/mail"
 	"strings"
+	"unicode"
 
 	"kurbantrack-backend/app/model"
 	"kurbantrack-backend/app/repository"
@@ -30,6 +32,51 @@ func NewAuthService(userRepo repository.UserRepository) AuthService {
 	return &authService{userRepo: userRepo}
 }
 
+// isValidEmail memvalidasi sintaks alamat email biasa (tanpa display name, komentar, atau whitespace).
+func isValidEmail(email string) bool {
+	if email == "" {
+		return false
+	}
+	for _, r := range email {
+		if unicode.IsSpace(r) {
+			return false
+		}
+	}
+
+	addr, err := mail.ParseAddress(email)
+	if err != nil || addr.Name != "" || addr.Address != email {
+		return false
+	}
+
+	if strings.Count(email, "@") != 1 {
+		return false
+	}
+
+	parts := strings.SplitN(email, "@", 2)
+	local, domain := parts[0], parts[1]
+	if local == "" || domain == "" {
+		return false
+	}
+	if strings.HasPrefix(local, ".") || strings.HasSuffix(local, ".") || strings.Contains(local, "..") {
+		return false
+	}
+	if !strings.Contains(domain, ".") || strings.HasPrefix(domain, ".") || strings.HasSuffix(domain, ".") || strings.Contains(domain, "..") {
+		return false
+	}
+
+	labels := strings.Split(domain, ".")
+	for _, label := range labels {
+		if label == "" || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+			return false
+		}
+	}
+	if len(labels[len(labels)-1]) < 2 {
+		return false
+	}
+
+	return true
+}
+
 // ----------------------------------------------------------------------------
 // BUSINESS METHODS
 // ----------------------------------------------------------------------------
@@ -49,6 +96,13 @@ func (s *authService) RegisterUser(ctx context.Context, req *model.UserCreateReq
 		return nil, &ValidationError{
 			Field:   "credentials",
 			Message: "Nama, email wajib diisi dan password minimal 6 karakter",
+		}
+	}
+
+	if !isValidEmail(email) {
+		return nil, &ValidationError{
+			Field:   "email",
+			Message: "Format email tidak valid",
 		}
 	}
 
